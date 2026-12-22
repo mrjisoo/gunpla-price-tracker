@@ -1,14 +1,15 @@
 import json
-from functools import lru_cache
+import re
 from collections import defaultdict
 from datetime import date, timedelta
+from functools import lru_cache
 from sqlite3 import Connection
 from urllib.parse import quote
 
 from ..db import KIT_TOKEN_FIELDS, SEED_PATH, find_kit, now, transaction, unpack_kit
 from ..schemas import Kit
 from .fx_service import rate_for
-from .pricing_engine import buy_signal, low_cluster, normalize, rebuild, suan, title_error
+from .pricing_engine import GENERIC_STEMS, buy_signal, low_cluster, normalize, rebuild, suan, title_error
 from .settings_service import read_settings
 
 COLUMNS = tuple(k + "_json" if k in KIT_TOKEN_FIELDS else k for k in Kit.model_fields)
@@ -39,6 +40,133 @@ def _defaults():
     return {k["slug"]: k for k in json.loads(SEED_PATH.read_text(encoding="utf8"))}
 
 
+_MILITARY_CODE_RE = re.compile(r"^[A-Z]{2,4}-\d{1,4}(?:-[A-Z0-9]+)?[A-Z0-9]*$", re.I)
+_VER_NUM_RE = re.compile(r"\bver\.?\s*(\d+(?:\.\d+)?)\b", re.I)
+_SCALE_RE = re.compile(r"\b1/(?:35|60|100|144)\b")
+_EVENT_PREFIX_RE = re.compile(
+    r"高达\s*next\s*future\s*限定版?|(?:the\s+)?gundam\s+base\s+limited|(?:高达)?基地限定|pb限定|魂限|适用\s*",
+    re.I,
+)
+_APPEARANCE_HINT_RE = re.compile(r"彩透|彩色透明|透明|电镀|钛|基地配色|荧光|霓虹|环保|循环色")
+_PUNCT_SPLIT_RE = re.compile(r"[/+&\[\]()（）【】·・—–\"'“”]+")
+_NOISY_CHAR_RE = re.compile(r"[/+()（）\[\]【】&αβγ]")
+_HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_SHORT_CODE_OR_VER_RE = re.compile(r"^(?:\d+(?:\.\d+)?|ver\.[a-z0-9.]+|ew|ka|proto|ex-?s|re-?gz|mk-?[ivx]+|gp\d+[a-z]*|f9\d[a-z]*|x\d+|v2|zz|00q|00r|gn|s|v|z)$", re.I)
+_LEAD_GRADE_RE = re.compile(r"^(?:MGEX|PGU|MG|RG|PG)\s+", re.I)
+
+
+def _shorten_search_term(term: str, grade: str, edition_type: str, platform: str) -> str:
+    raw = term.strip()
+    if not raw:
+        return raw
+    prefix = ""
+    if raw.startswith("万代 "):
+        prefix = "万代 "
+        raw = raw[3:].strip()
+    elif platform == "pdd":
+        prefix = "万代 "
+
+    m_grade = _LEAD_GRADE_RE.match(raw)
+    grade_prefix = m_grade.group(0).strip().upper() if m_grade else grade.upper()
+    body = raw[m_grade.end():].strip() if m_grade else raw
+
+    # Short, clean search terms stay intact (only trimming trailing 高达 on ≥4-char non-generic stems).
+    if len(body) <= 14 and not _NOISY_CHAR_RE.search(body):
+        last = body.split()[-1]
+        if (
+            last.endswith("高达")
+            and len(_HAS_CJK_RE.findall(last[:-2])) >= 4
+            and last[:-2] not in GENERIC_STEMS
+        ):
+            body = body[:-2]
+        return f"{prefix}{grade_prefix} {body}".strip()
+
+    # Strip scale markers first so 1/144 does not split into "1 144".
+    body = _SCALE_RE.sub(" ", body)
+
+    # Strip verbose event / channel prefixes while remembering whether to keep 基地.
+    had_base = bool(re.search(r"基地限定|gundam\s+base\s+limited", body, re.I))
+    body = _EVENT_PREFIX_RE.sub(" ", body)
+    body = _PUNCT_SPLIT_RE.sub(" ", body)
+    body = re.sub(r"\s+", " ", body).strip()
+
+    if "ν" in body and "牛" not in body:
+        body = body.replace("ν", "牛")
+    body = _VER_NUM_RE.sub(r"\1", body)
+    body = re.sub(r"(?:^|\s)[αβγ](?=\s|$)", " ", body)
+
+    # Trim leading redundant 高达 only before ≥2 CJK chars (preserves 高达X / 高达DX / 高达Mk-V).
+    body = re.sub(r"(?:^|\s)高达(?=\s*[\u4e00-\u9fff]{2})", " ", body)
+    body = re.sub(r"\s+", " ", body).strip()
+
+    tokens = [t for t in body.split(" ") if t]
+    cjk_total = sum(len(_HAS_CJK_RE.findall(t)) for t in tokens)
+    has_cjk = cjk_total >= 2
+    if has_cjk:
+        filtered = []
+        for t in tokens:
+            if _MILITARY_CODE_RE.match(t) and not re.fullmatch(r"Ex-?S|Re-?GZ|Mk-?[IVX]+", t, re.I):
+                continue
+            if t.lower() in ("ext", "the", "for", "of", "in", "with", "and", "limited", "edition", "next", "future"):
+                continue
+            filtered.append(t)
+        tokens = filtered or tokens
+
+    # Trim trailing 高达 when the Chinese stem before it is ≥3 CJK chars and non-generic.
+    cleaned = []
+    for t in tokens:
+        if t.endswith("高达") and len(_HAS_CJK_RE.findall(t[:-2])) >= 3 and t[:-2] not in GENERIC_STEMS:
+            t = t[:-2]
+        if t.endswith("限定版"):
+            t = t[:-3] or t
+        if t.endswith("配色版"):
+            t = t[:-1]
+        if t:
+            cleaned.append(t)
+    tokens = cleaned
+
+    # When Chinese core tokens exist, prioritize Chinese tokens plus short codes/Ver.* versions.
+    if has_cjk:
+        picked = []
+        seen = set()
+        for t in tokens:
+            key = t.lower()
+            if key in seen:
+                continue
+            if _HAS_CJK_RE.search(t) or _SHORT_CODE_OR_VER_RE.match(t):
+                seen.add(key)
+                picked.append(t)
+            elif len(t) <= 6 and re.fullmatch(r"[A-Za-z0-9.-]+", t) and t.lower() not in ("ver", "type", "color", "real", "base", "set", "unit", "twin", "broad", "blade", "n"):
+                seen.add(key)
+                picked.append(t)
+        if picked:
+            tokens = picked
+
+    # Ensure at least one CJK token sits ahead of any bare code prefix when CJK exists.
+    if has_cjk and tokens and not _HAS_CJK_RE.search(tokens[0]):
+        cjk_first = [t for t in tokens if _HAS_CJK_RE.search(t)]
+        rest = [t for t in tokens if not _HAS_CJK_RE.search(t)]
+        tokens = cjk_first[:1] + rest + cjk_first[1:]
+
+    # Keep 基地 only for gundam_base editions without another clear finish/color marker.
+    joined_check = " ".join(tokens)
+    if edition_type == "gundam_base" and had_base and not _APPEARANCE_HINT_RE.search(joined_check) and "基地" not in joined_check:
+        tokens.append("基地")
+
+    # Cap token count and body length to keep platform search focused (never drop the first CJK token).
+    compact_tokens: list[str] = []
+    length = 0
+    for t in tokens:
+        add_len = len(t) + (1 if compact_tokens else 0)
+        if compact_tokens and (len(compact_tokens) >= 4 or length + add_len > 20):
+            break
+        compact_tokens.append(t)
+        length += add_len
+
+    result_body = " ".join(compact_tokens).strip() or body
+    return f"{prefix}{grade_prefix} {result_body}".strip()
+
+
 def search_term(kit: dict, platform: str) -> str:
     field = "search_keyword_" + platform
     term = kit[field]
@@ -49,9 +177,7 @@ def search_term(kit: dict, platform: str) -> str:
              "mg-freedom-2-0": "自由2.0", "rg-hi-nu": "海牛"}
     if kit["slug"] in names:
         return ("万代 " if platform == "pdd" else "") + kit["grade"] + " " + names[kit["slug"]]
-    if term.endswith("高达") and len(term.split()[-1]) >= 5:
-        return term[:-2]
-    return term
+    return _shorten_search_term(term, kit["grade"], kit.get("edition_type", ""), platform)
 
 
 def build_xianyu_url(keyword: str, kit_id: int) -> str:
@@ -235,6 +361,8 @@ def list_kits(
             price_delta_7d=delta,
             xianyu_url=build_xianyu_url(search_term(kit, "xianyu"), key),
             pdd_url=build_pdd_url(search_term(kit, "pdd"), key),
+            effective_search_keyword_xianyu=search_term(kit, "xianyu"),
+            effective_search_keyword_pdd=search_term(kit, "pdd"),
         )
         results.append(kit)
     field = {

@@ -64,16 +64,167 @@ def buy_signal(value: float | None, kit: dict, settings: dict, fx: float) -> str
 
 
 def match_key(text: str) -> str:
-    return re.sub(r"[\s·・_‐‑–—/\-\[\]【】()]+", "", normalize(text))
+    return re.sub(r"[\s·・_‐‑–—/\-\[\]【】()（）+&\u201c\u201d\"'’]+", "", normalize(text))
+
+
+GENERIC_STEMS = {
+    "全装甲", "重装甲", "超级", "陆战", "强化", "限定", "特别",
+    "透明", "电镀", "彩色", "再生", "环保", "金属",
+}
+TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "00七剑g": ("00七剑g", "00七剑", "007剑"),
+    "00大剑装": ("00大剑装", "00xn", "xn00", "xnraiser"),
+    "惊异红战士": ("惊异红战士", "红战士"),
+    "量子型00": ("量子型00", "00q", "00量子", "量子00"),
+    "电镀特别": ("电镀特别", "特别电镀", "特殊涂层", "特殊涂装", "电镀"),
+    "电镀特别版": ("电镀特别", "特别电镀", "特殊涂层", "特殊涂装", "电镀"),
+    "特别电镀": ("电镀特别", "特别电镀", "特殊涂层", "特殊涂装", "电镀"),
+    "钛合金电镀": ("钛合金电镀", "钛合金", "钛版", "钛电镀"),
+    "钛合金电镀版": ("钛合金电镀", "钛合金", "钛版", "钛电镀"),
+    "电镀版": ("电镀", "特殊涂层", "特殊涂装"),
+    "彩透": ("彩透", "彩色透明", "透明色", "透明版"),
+    "彩色透明": ("彩透", "彩色透明", "透明色", "透明版"),
+    "机械透明": ("机械透明", "机透"),
+    "真实配色": ("真实配色", "真色", "realtype"),
+    "真实配色版": ("真实配色", "真色", "realtype"),
+    "白色版": ("白色", "blanche"),
+    "全装备": ("全装备", "fullpackage"),
+    "全刃式": ("全刃", "fullsaber"),
+    "指挥型": ("指挥型", "指挥官"),
+    "宇宙型": ("宇宙型", "宇宙战", "宇宙"),
+    "叙事版": ("叙事", "nt版", "narrative"),
+    "神意高达": ("神意高达", "神意", "天帝高达", "天帝"),
+    "重炮手": ("重炮手", "重装"),
+    "进阶": ("进阶", "advanced"),
+}
+# Compound modifiers where every term must appear in the title.
+COMPOUND_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "环保霓虹": ("环保", "霓虹"),
+}
+_NOISE_PARTS = {
+    "高达", "gundam", "the", "for", "of", "in", "with", "and", "ver", "ver.",
+    "limited", "edition", "next", "future", "base", "gundambase",
+    "限定", "限定版", "版", "适用", "基地限定", "高达基地", "pb限定", "模型",
+}
+_MODIFIER_SPLIT_WORDS = (
+    "高达 next future 限定版", "电镀特别版", "特别电镀版", "钛合金电镀版", "钛合金电镀",
+    "电镀特别", "电镀版", "真实配色版", "真实配色", "环保霓虹", "全装备", "全刃式",
+    "白色版", "进阶", "宇宙型", "指挥型", "叙事版", "彩透", "彩色透明", "机械透明",
+    "基地限定", "pb限定",
+)
+_SUB_SPLIT_RE = re.compile(r"[\s/+&()（）\[\]【】,，·・]+")
+_HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_ROMAN_SUFFIX_RE = re.compile(r"[\u4e00-\u9fff](?:i{1,3}|iv|v|vi{0,2})$")
+_ASCII_SHORT_RE = re.compile(r"^[a-z0-9]{1,2}$")
+_VARIANT_PREFIX_RE = re.compile(r"^[a-z]{1,4}\d{2,3}[a-z]+$")
+_OPTIONAL_MOD_RE = re.compile(r"(高达|勇士|魔蟹|扎古|吉姆|大魔|海兹尔)")
+_INLINE_FILLER_RE = re.compile(r"高达|gundam|专用机|专用|型")
+
+
+def _strip_gundam_safe(key: str) -> str:
+    stripped = re.sub(r"高达|gundam|专用机|专用", "", key)
+    if stripped in GENERIC_STEMS:
+        return key
+    cjk_count = len(_HAS_CJK_RE.findall(stripped))
+    if len(stripped) >= 3 and (cjk_count >= 3 or (cjk_count >= 2 and re.search(r"[a-z0-9]", stripped))):
+        return stripped
+    return key
+
+
+def _contains_bounded(key: str, norm_text: str, compact: str, compact_nf: str) -> bool:
+    if _ASCII_SHORT_RE.match(key):
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])", norm_text))
+    if _ROMAN_SUFFIX_RE.search(key):
+        return bool(re.search(rf"{re.escape(key)}(?![ivxa-z0-9])", compact))
+    if key in compact:
+        return True
+    safe = _strip_gundam_safe(key)
+    if safe != key and safe in compact_nf:
+        return True
+    if len(key) >= 3 and _HAS_CJK_RE.search(key) and re.search(r"[a-z0-9]", key) and key in compact_nf:
+        return True
+    return False
+
+
+def _part_matches(part: str, norm_text: str, compact: str, compact_nf: str) -> bool:
+    if part in COMPOUND_SYNONYMS:
+        return all(term in compact for term in COMPOUND_SYNONYMS[part])
+    alts = TOKEN_SYNONYMS.get(part, (part,))
+    return any(_contains_bounded(a, norm_text, compact, compact_nf) for a in alts)
+
+
+def _token_parts(raw_token: str) -> list[str]:
+    t = normalize(raw_token).strip()
+    for mod in _MODIFIER_SPLIT_WORDS:
+        if mod in t and t != mod:
+            t = t.replace(mod, f" {mod} ")
+    t = re.sub(r"^(夏亚|阿姆罗)", r"\1 ", t)
+    t = re.sub(r"(ew|ver\.?\d(?:\.\d)?|ver\.?ka|\d\.\d|改|x\d)$", r" \1", t)
+    t = re.sub(r"^(高达|gundam)\s*", "", t)
+    parts: list[str] = []
+    for raw_part in _SUB_SPLIT_RE.split(t):
+        k = match_key(raw_part)
+        if not k or k in _NOISE_PARTS:
+            continue
+        if k not in parts:
+            parts.append(k)
+    return parts
+
+
+def _token_matches(raw_token: str, norm_text: str, compact: str, compact_nf: str) -> bool:
+    k = match_key(raw_token)
+    if not k:
+        return False
+    # Roman-numeral suffix guard (e.g. 扎古I must not match 扎古II).
+    if _ROMAN_SUFFIX_RE.search(k):
+        if re.search(rf"{re.escape(k)}(?![ivxa-z0-9])", compact):
+            return True
+    elif k in compact:
+        return True
+    if k in COMPOUND_SYNONYMS and all(term in compact for term in COMPOUND_SYNONYMS[k]):
+        return True
+    if k in TOKEN_SYNONYMS and any(
+        _contains_bounded(a, norm_text, compact, compact_nf) for a in TOKEN_SYNONYMS[k]
+    ):
+        return True
+    # Safe filler-stripped match (e.g. 惊异能天使高达 -> 惊异能天使, 海盗X1 -> 海盗高达X1).
+    safe = _strip_gundam_safe(k)
+    if safe != k and safe in compact_nf:
+        return True
+    if len(k) >= 3 and _HAS_CJK_RE.search(k) and re.search(r"[a-z0-9]", k) and k in compact_nf:
+        return True
+    # Allow optional 型/专用/红 before common MS nouns (e.g. 陆战高达 -> 陆战型高达, 夏亚勇士 -> 夏亚专用红勇士).
+    if len(k) >= 4 and re.fullmatch(r"[\u4e00-\u9fff]+", k):
+        pat = _OPTIONAL_MOD_RE.sub(r"(?:型|专用|红)?\1", k)
+        if pat != k and re.search(pat, compact):
+            return True
+    # Standalone variant model code prefix (e.g. 'F90N 高达F90 N型' -> word-bounded 'f90n').
+    words = raw_token.strip().split()
+    if len(words) >= 2:
+        fw_key = match_key(words[0])
+        if _VARIANT_PREFIX_RE.match(fw_key) and len(fw_key) >= 4:
+            if re.search(rf"(?<![a-z0-9]){re.escape(fw_key)}(?![a-z0-9])", norm_text):
+                return True
+    # Order-insensitive multi-part match for CJK compound tokens.
+    if _HAS_CJK_RE.search(raw_token):
+        parts = _token_parts(raw_token)
+        if len(parts) >= 2 and all(
+            _part_matches(p, norm_text, compact, compact_nf) for p in parts
+        ):
+            return True
+    return False
 
 
 def title_error(kit: dict, title: str, text: str) -> str:
-    grades = GRADES.findall(normalize(title))
+    norm_title = normalize(title)
+    norm_text = normalize(text)
+    grades = GRADES.findall(norm_title)
     if grades and kit["grade"].lower() not in [
         {"mgex": "mg", "pgu": "pg"}.get(g, g) for g in grades
     ]:
         return f"比例/系列不符: {grades[0]}"
     compact = match_key(text)
+    compact_nf = _INLINE_FILLER_RE.sub("", compact)
     for token in kit["exclude_tokens"]:
         if token in ("mgex", "pgu"):
             matched = token in grades
@@ -85,10 +236,7 @@ def title_error(kit: dict, title: str, text: str) -> str:
     if groups and isinstance(groups[0], str):
         groups = [groups]
     for group in groups:
-        aliases = {"00七剑G": ("00七剑", "007剑"), "00大剑装": ("00xn", "xn00"),
-                   "惊异红战士": ("红战士",), "量子型00": ("00量子", "量子00")}
-        tokens = [v for t in group for v in (t, *aliases.get(t, ()))]
-        if not any(match_key(t) and match_key(t) in compact for t in tokens):
+        if not any(_token_matches(t, norm_text, compact, compact_nf) for t in group):
             return "标题未匹配目标模型"
     return ""
 
