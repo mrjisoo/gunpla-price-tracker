@@ -25,7 +25,7 @@ def jobs(limit: int = Query(30, ge=1, le=500)) -> list[dict]:
 
 
 @router.post("/open-login")
-async def open_login(platform: Literal["xianyu", "pdd", "both"] = "xianyu", account: int = Query(1, ge=1, le=2)) -> dict:
+async def open_login(platform: Literal["xianyu", "pdd", "both"] = "xianyu", account: int = Query(1, ge=1)) -> dict:
     try:
         return await manager.open_login_wizard(platform, account)
     except ValueError as exc:
@@ -48,7 +48,7 @@ async def trigger(data: Trigger) -> dict:
 
 
 @router.post("/jobs/{job_id}/resume")
-async def resume(job_id: str, account: int | None = Query(None, ge=1, le=2)) -> dict:
+async def resume(job_id: str, account: int | None = Query(None, ge=1)) -> dict:
     return manager.resume_job(job_id, account)
 
 
@@ -59,7 +59,7 @@ async def pause(job_id: str) -> dict:
 
 class LoginStatePayload(Model):
     platform: Platform = "xianyu"
-    account: int = Field(1, ge=1, le=2)
+    account: int = Field(1, ge=1)
     content: str = Field(min_length=2)
 
 
@@ -75,10 +75,35 @@ async def import_login_state(data: LoginStatePayload) -> dict:
 
 @router.delete("/login-state")
 async def delete_login_state(
-    platform: Platform = "xianyu", account: int = Query(1, ge=1, le=2)
+    platform: Platform = "xianyu", account: int = Query(1, ge=1)
 ) -> dict:
     try:
         return manager.delete_login_state(platform, account)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+class AccountPoolAction(Model):
+    platform: Platform = "xianyu"
+    action: Literal["add", "toggle", "remove", "clear_blacklist"]
+    account: int | None = Field(None, ge=1)
+    enabled: bool | None = None
+
+
+@router.post("/account-pool")
+async def account_pool(data: AccountPoolAction) -> dict:
+    try:
+        if data.action == "add":
+            return manager.add_account(data.platform)
+        if data.action == "toggle":
+            if data.account is None or data.enabled is None:
+                raise ValueError("请指定账号和启用状态")
+            return manager.toggle_account(data.platform, data.account, data.enabled)
+        if data.action == "remove":
+            if data.account is None:
+                raise ValueError("请指定要移除的账号")
+            return manager.remove_account(data.platform, data.account)
+        return manager.clear_blacklist(data.platform, data.account)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

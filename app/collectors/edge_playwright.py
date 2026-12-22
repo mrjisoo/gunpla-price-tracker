@@ -235,8 +235,10 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
 
 
 @asynccontextmanager
-async def browser(platform: str = "xianyu", account: int = 1) -> AsyncIterator[Page]:
-    if platform not in ("xianyu", "pdd") or account not in (1, 2):
+async def browser(
+    platform: str = "xianyu", account: int = 1, proxy_server: str | None = None
+) -> AsyncIterator[Page]:
+    if platform not in ("xianyu", "pdd") or not goofish.is_valid_account(account):
         raise ValueError("平台或账号无效")
     folder = "edge_profile" if (platform, account) == ("xianyu", 1) else f"profiles/{platform}-{account}"
     snapshot = goofish.load_login_state(ROOT, platform, account)
@@ -249,6 +251,8 @@ async def browser(platform: str = "xianyu", account: int = 1) -> AsyncIterator[P
     }
     if channel is not None:
         launch_kwargs["channel"] = channel
+    if proxy_server:
+        launch_kwargs["proxy"] = {"server": proxy_server}
     async with async_playwright() as playwright:
         context = await playwright.chromium.launch_persistent_context(
             str(ROOT / "data" / folder), **launch_kwargs

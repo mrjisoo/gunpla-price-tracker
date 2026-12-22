@@ -409,15 +409,24 @@ async function settings(focus) {
   const accounts=await api('/api/sync/accounts')
   const stateText=(st)=>st?.exists?`已存 ${st.cookie_count} 条 Cookie（含 ${st.session_cookie_count} 条会话）`:'未存快照'
   show('设置',`<article><h3>采集与数据源</h3><div class="row">
-  <div class="account-panel">${Object.entries(platform).map(([p,label])=>`
-    <div class="row"><b>${label}</b>${btn('login','登录账号 1',p)}
-    ${btn('login',accounts[p].ready?'重新登录账号 2':'添加账号 2',p+':2')}
-    <small class="grow">${h(stateText(accounts[p].states?.[1]))}</small>${accounts[p].ready?btn('dual',accounts[p].second?'双账号已启用':'启用双账号',p+':'+Number(!accounts[p].second),accounts[p].second?'active':''):'<small>单账号</small>'}</div>`).join('')}
-    <p>已有任务沿用启动时的账号配置，暂停后继续也不会改变。账号 2 需使用另一个账号登录并确认。启用后从下次任务开始分工，每个平台最多同时运行两个账号。API 采集不使用浏览器账号。</p>
+  <div class="account-panel">${Object.entries(platform).map(([p,label])=>{
+    const info=accounts[p]
+    const all=info.all_accounts||[1]
+    const enabledSet=new Set(info.enabled_accounts||[1])
+    const bl=info.blacklist||{}
+    const rows=all.map(n=>{
+      const isEnabled=enabledSet.has(n)
+      const cool=bl[n]
+      const coolBadge=cool?`<span class="tag red">冷却 ${Number(cool.remaining_seconds)}s</span>${btn('clearBlacklist','解除冷却',p+':'+n)}`:''
+      return `<div class="row"><b>账号 ${Number(n)}</b><small class="grow">${h(stateText(info.states?.[n]))}</small>${coolBadge}${btn('login',info.states?.[n]?.exists?'重登':'登录',p+':'+n)}${btn('toggleAcct',isEnabled?'已启用':'启用',p+':'+n+':'+Number(!isEnabled),isEnabled?'active':'')}${n>1?btn('removeAcct','移除',p+':'+n,'red'):''}</div>`
+    }).join('')
+    return `<div class="space"><div class="row"><b>${label}</b><small class="grow">已启用 ${enabledSet.size} / 共 ${all.length} 个账号</small>${btn('addAcct','+ 新增账号',p)}</div>${rows}</div>`
+  }).join('')}
+    <p>已有任务沿用启动时的账号配置，暂停后继续也不会改变。可新增多个独立账号，启用后按下方轮换策略参与采集；触发登录失效或风控时会自动冷却并切换其他可用账号。API 采集不使用浏览器账号。</p>
     <details class="minor-entry space"><summary>导入登录态 JSON（兼容 ai-goofish-monitor 扩展快照 / Linux 无头部署）</summary>
     <form id="loginState" class="grid space">
       ${choice('platform','平台',platform,'xianyu')}
-      ${choice('account','账号',{'1':'账号 1','2':'账号 2'},'1')}
+      ${number('account','账号编号','1','min="1" step="1" required')}
       <label class="full">从 JSON 文件读取（可选）<input type="file" id="loginStateFile" accept=".json,application/json"></label>
       ${area('content','粘贴登录态 JSON（支持 Playwright storage_state 或 ai-goofish-monitor 扩展导出快照）','','required rows="5"')}
       <div class="row full">${submit('导入登录态')}${btn('clearLoginState','清除所选快照','','red')}</div>
@@ -437,6 +446,11 @@ async function settings(focus) {
     ${check('bait_guard_enabled','排除孤立引流低价',s.bait_guard_enabled)}
     ${number('bait_ratio','最低价 / 次低价阈值 (0~1)',s.bait_ratio,'required min=".001" max=".999" step="any"')}
     ${area('blacklist_keywords','黑名单关键词 · 逗号或换行分隔',s.blacklist_keywords.join(', '))}
+    <h3 class="full">多账号轮换与代理池</h3>
+    ${choice('account_rotation_mode','账号轮换模式',{on_failure:'失败时切换',round_robin:'轮询分配',random:'随机分配',parallel:'并行采集'},s.account_rotation_mode||'on_failure')}
+    ${number('max_concurrent_accounts','最大并发账号数',s.max_concurrent_accounts??2,'required min="1" max="10" step="1"')}
+    ${number('account_blacklist_ttl','失败冷却时间 (秒)',s.account_blacklist_ttl??300,'required min="0" max="86400" step="1"')}
+    ${area('proxy_pool','代理池 · 逗号或换行分隔（如 http://127.0.0.1:7890），留空直连',s.proxy_pool||'','rows="2"')}
     <h3 class="full" id="apiConfig">双平台静默 API（万邦 Onebound 等 · 可选，配置后后台免弹窗抓闲鱼+拼多多）</h3>
     ${field('third_party_api_base','接口地址',s.third_party_api_base||'https://api-gw.onebound.cn','url')}
     ${field('third_party_api_key','API Key',s.third_party_api_key)}
@@ -470,7 +484,7 @@ async function sync() {
       PG:`PG 全部 (${overview?.grade_counts?.PG??0} 款)`,
       all:`全部模型 (${overview?.total_kits??0} 款)`,
     },defaultScope,'抓价范围')}
-    ${Object.entries(platform).map(([p,label])=>`<label class="row"><input type="checkbox" name="${p}" ${accounts[p].busy?'disabled':p==='xianyu'||accounts.xianyu.busy?'checked':''}>${label} · ${accounts[p].busy?(occupied[p]||'已有任务'):accounts[p].second?'双账号':'单账号'}</label>`).join('')}
+    ${Object.entries(platform).map(([p,label])=>`<label class="row"><input type="checkbox" name="${p}" ${accounts[p].busy?'disabled':p==='xianyu'||accounts.xianyu.busy?'checked':''}>${label} · ${accounts[p].busy?(occupied[p]||'已有任务'):`${(accounts[p].enabled_accounts||[1]).length} 个启用账号`}</label>`).join('')}
     ${bothBusy?btn('close','返回总控','', 'primary'):submit('开始自动抓价')}
     ${!accounts.xianyu.busy?btn('login','登录闲鱼','xianyu'):''}${!accounts.pdd.busy?btn('login','登录拼多多','pdd'):''}</form></article>
     <article class="row">${btn('trigger','刷新实时汇率','fx_only')}${btn('trigger','执行每日定时流程','daily_all')}</article>
@@ -501,10 +515,10 @@ const jobLabel=j=>{
 }
 const workerRows=j=>(j.scope.workers||[]).map(w=>{
   const left=Math.ceil((w.until||0)-Date.now()/1000)
-  const state={cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',failed:'异常'}[w.state]
+  const state={cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
   const label=j.scope.source==='edge_playwright'?'账号 '+w.account:'API'
   return `<div class="row worker"><b>${label}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes} · 有效报价 ${w.valid??"—"} · 过滤数量 ${w.filtered??"—"}</small>
-    <span class="grow">${h(w.state==='failed'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}</span>
+    <span class="grow">${h(w.state==='failed'||w.state==='rotated'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}</span>
     ${w.state==='cooling'&&left<=0&&active(j)&&j.status!=='paused'?btn('verified','继续账号 '+w.account,j.id+':'+w.account,'primary'):''}
     ${w.state==='verify'&&active(j)?btn('verified','账号 '+w.account+' 已完成验证',j.id+':'+w.account,'primary'):''}</div>`
 }).join('')
@@ -639,6 +653,31 @@ async function action(a,v,b) {
       b.classList.toggle('active',a[p].second)
       b.textContent=a[p].second?'双账号已启用':'启用双账号'
       return toast('下次采集使用'+(a[p].second?'两个账号':'账号 1'))
+    }
+    case 'addAcct':{
+      const res=await post('/api/sync/account-pool',{platform:v,action:'add'})
+      await settings()
+      return toast(`已新增${platform[v]}账号 ${res.account}，请登录或导入登录态`)
+    }
+    case 'toggleAcct':{
+      const [p,acct,on]=v.split(':')
+      const enabled=on==='1'
+      await post('/api/sync/account-pool',{platform:p,action:'toggle',account:Number(acct),enabled})
+      await settings()
+      return toast(`${platform[p]}账号 ${acct} 已${enabled?'启用':'停用'}`)
+    }
+    case 'removeAcct':{
+      const [p,acct]=v.split(':')
+      if(!confirm(`移除${platform[p]}账号 ${acct} 及其登录态快照？`))return
+      await post('/api/sync/account-pool',{platform:p,action:'remove',account:Number(acct)})
+      await settings()
+      return toast(`已移除${platform[p]}账号 ${acct}`)
+    }
+    case 'clearBlacklist':{
+      const [p,acct]=v.split(':')
+      await post('/api/sync/account-pool',{platform:p,action:'clear_blacklist',account:acct?Number(acct):null})
+      await settings()
+      return toast(`已解除${platform[p]}${acct?'账号 '+acct:'全部账号'}冷却`)
     }
     case 'login':{
       const [target,account='1']=(v||'xianyu').split(':')

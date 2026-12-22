@@ -42,6 +42,16 @@ CHALLENGE_SELECTOR = (
 
 PROMPT = "检测到登录或验证页面，请在 Chrome 窗口中手动完成后，点击网页上的「我已处理，继续」"
 HEADLESS_BLOCK_MSG = "无头模式下检测到闲鱼登录失效或风控验证，请在设置中导入最新登录态 JSON"
+HEADLESS_LOGIN_MSG = "无头模式下检测到闲鱼登录失效，请在设置中导入最新登录态 JSON"
+HEADLESS_RISK_MSG = "无头模式下检测到闲鱼风控验证，已暂时冷却该账号"
+
+
+class LoginRequiredError(RuntimeError):
+    """Raised in headless mode when the account session is expired or requires login."""
+
+
+class RiskControlError(RuntimeError):
+    """Raised in headless mode when risk-control / captcha verification is triggered."""
 
 # These headers are managed by Chromium per request type; forcing XHR values
 # into extra_http_headers breaks document/script navigation.
@@ -151,10 +161,40 @@ def build_chromium_launch_args() -> list[str]:
     return args
 
 
+def is_valid_account(account: Any) -> bool:
+    return isinstance(account, int) and not isinstance(account, bool) and account >= 1
+
+
 def state_file_path(root: Path, platform: str, account: int) -> Path:
-    if platform not in PLATFORM_COOKIE_DOMAINS or account not in (1, 2):
+    if platform not in PLATFORM_COOKIE_DOMAINS or not is_valid_account(account):
         raise ValueError("平台或账号无效")
     return root / "data" / "login_states" / f"{platform}-{account}.json"
+
+
+def list_saved_accounts(root: Path, platform: str) -> list[int]:
+    if platform not in PLATFORM_COOKIE_DOMAINS:
+        raise ValueError("平台无效")
+    found: set[int] = {1}
+    state_pat = re.compile(rf"^{re.escape(platform)}-([1-9]\d*)\.json$")
+    profile_pat = re.compile(rf"^{re.escape(platform)}-([1-9]\d*)$")
+
+    states_dir = root / "data" / "login_states"
+    if states_dir.is_dir():
+        for entry in states_dir.iterdir():
+            if entry.is_file():
+                m = state_pat.match(entry.name)
+                if m:
+                    found.add(int(m.group(1)))
+
+    profiles_dir = root / "data" / "profiles"
+    if profiles_dir.is_dir():
+        for entry in profiles_dir.iterdir():
+            if entry.is_dir():
+                m = profile_pat.match(entry.name)
+                if m:
+                    found.add(int(m.group(1)))
+
+    return sorted(found)
 
 
 def _domain_matches(domain: str, platform: str) -> bool:
@@ -835,7 +875,11 @@ async def collect_xianyu(
                     break
 
                 if headless:
-                    raise RuntimeError(HEADLESS_BLOCK_MSG)
+                    if mtop_status == "risk" or modal_blocked:
+                        raise RiskControlError(HEADLESS_RISK_MSG)
+                    if mtop_status == "login" or url_blocked or body_blocked:
+                        raise LoginRequiredError(HEADLESS_LOGIN_MSG)
+                    raise RiskControlError(HEADLESS_BLOCK_MSG)
 
                 resume_event.clear()
                 on_waiting_human(PROMPT)

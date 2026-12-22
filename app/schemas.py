@@ -206,3 +206,7 @@ class Settings(Model):
     daily_edge_enabled: bool = False
     auto_sync_on_open: bool = True
     manual_fx_rate: PositiveFloat | None = None
+    account_rotation_mode: Literal["on_failure", "round_robin", "random", "parallel"] = "on_failure"
+    max_concurrent_accounts: PositiveInt = Field(2, ge=1, le=10)
+    account_blacklist_ttl: int = Field(300, ge=0, le=86400)
+    proxy_pool: str = ""

@@ -13,6 +13,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from ..collectors import edge_playwright as edge, goofish_monitor as goofish, pdd_ddk, third_party_api
 from ..db import now, transaction
 from . import catalog_service, fx_service, pricing_engine, settings_service
+from .rotation_pool import RotationPool, parse_proxy_pool
 
 
 def _job(row) -> dict:
@@ -107,7 +108,7 @@ class Active:
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
     platform: str = ""
-    accounts: tuple = ()
+    accounts: set = field(default_factory=set)
     gate: asyncio.Event = field(default_factory=asyncio.Event)
     confirms: dict = field(default_factory=dict)
     workers: dict = field(default_factory=dict)
@@ -122,6 +123,10 @@ class SyncManager:
         self.active: dict[str, Active] = {}
         self.next_pdd = {}
         self.scheduler: AsyncIOScheduler | None = None
+        self.account_pools: dict[str, RotationPool] = {
+            p: RotationPool(name=p) for p in pricing_engine.PLATFORMS
+        }
+        self.proxy_pool = RotationPool(name="proxy")
 
     def start(self) -> None:
         with transaction() as db:
@@ -179,30 +184,165 @@ class SyncManager:
     def busy(self, platform):
         return any(a.platform == platform and a.mode != "edge_login" for a in self.active.values())
 
+    def _read_pool_state(
+        self, platform: str, flags: dict[str, str] | None = None
+    ) -> tuple[list[int], list[int]]:
+        if flags is None:
+            with transaction(write=False) as db:
+                flags = dict(
+                    db.execute(
+                        "SELECT key,value_json FROM app_settings WHERE key GLOB '_acct_*'"
+                    )
+                )
+        raw_pool = flags.get(f"_acct_{platform}_pool")
+        stored_all: list[int] = []
+        stored_enabled: list[int] | None = None
+        if raw_pool:
+            try:
+                parsed = json.loads(raw_pool)
+                if isinstance(parsed, dict):
+                    stored_all = [
+                        int(x) for x in parsed.get("accounts", [])
+                        if goofish.is_valid_account(x)
+                    ]
+                    if isinstance(parsed.get("enabled"), list):
+                        stored_enabled = [
+                            int(x) for x in parsed["enabled"]
+                            if goofish.is_valid_account(x)
+                        ]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                pass
+
+        saved_accounts = goofish.list_saved_accounts(edge.ROOT, platform)
+        all_set = {1, *stored_all, *saved_accounts}
+        if stored_enabled is not None:
+            all_set.update(stored_enabled)
+        if flags.get(f"_acct_{platform}_ready") == "true" or flags.get(f"_acct_{platform}_second") == "true":
+            all_set.add(2)
+        all_accounts = sorted(all_set)
+
+        if stored_enabled is not None:
+            enabled_set = {x for x in stored_enabled if x in all_set}
+            enabled = sorted(enabled_set)
+        else:
+            enabled = [1, 2] if flags.get(f"_acct_{platform}_second") == "true" else [1]
+        return all_accounts, enabled
+
+    def _save_pool_state(
+        self, platform: str, all_accounts: list[int], enabled: list[int]
+    ) -> tuple[list[int], list[int]]:
+        enabled_norm = sorted({int(x) for x in enabled if goofish.is_valid_account(x)})
+        all_norm = sorted(
+            {1, *(int(x) for x in all_accounts if goofish.is_valid_account(x)), *enabled_norm}
+        )
+        payload = json.dumps({"accounts": all_norm, "enabled": enabled_norm})
+        with transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO app_settings VALUES (?,?,?)",
+                (f"_acct_{platform}_pool", payload, now()),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO app_settings VALUES (?,?,?)",
+                (f"_acct_{platform}_second", json.dumps(2 in enabled_norm), now()),
+            )
+        self.account_pools[platform].set_items(enabled_norm)
+        return all_norm, enabled_norm
+
+    def _register_and_enable_account(self, platform: str, account: int) -> None:
+        all_accounts, enabled = self._read_pool_state(platform)
+        if account not in all_accounts:
+            all_accounts.append(account)
+        if account not in enabled:
+            enabled.append(account)
+        self._save_pool_state(platform, all_accounts, enabled)
+        self.account_pools[platform].clear_bad(account)
+
     def accounts(self):
         with transaction(write=False) as db:
             flags = dict(db.execute("SELECT key,value_json FROM app_settings WHERE key GLOB '_acct_*'"))
-        return {p: dict(second=flags.get(f"_acct_{p}_second") == "true",
-                        ready=flags.get(f"_acct_{p}_ready") == "true",
-                        busy=self.busy(p),
-                        states={n: goofish.login_state_summary(edge.ROOT, p, n) for n in (1, 2)})
-                for p in pricing_engine.PLATFORMS}
+        blacklist_ttl = settings_service.get_settings().get("account_blacklist_ttl", 300)
+        result = {}
+        for p in pricing_engine.PLATFORMS:
+            all_accounts, enabled = self._read_pool_state(p, flags)
+            pool = self.account_pools[p]
+            pool.set_blacklist_ttl(blacklist_ttl)
+            pool.set_items(enabled)
+            states = {n: goofish.login_state_summary(edge.ROOT, p, n) for n in all_accounts}
+            ready = flags.get(f"_acct_{p}_ready") == "true" or states.get(2, {}).get("exists", False)
+            result[p] = dict(
+                second=2 in enabled,
+                ready=ready,
+                busy=self.busy(p),
+                all_accounts=all_accounts,
+                enabled_accounts=enabled,
+                blacklist=pool.blacklist_status(),
+                states=states,
+            )
+        return result
+
+    def add_account(self, platform: str) -> dict:
+        if platform not in pricing_engine.PLATFORMS:
+            raise ValueError("平台无效")
+        all_accounts, enabled = self._read_pool_state(platform)
+        next_num = max(all_accounts, default=0) + 1
+        all_accounts.append(next_num)
+        self._save_pool_state(platform, all_accounts, enabled)
+        return self.accounts() | {"account": next_num}
+
+    def toggle_account(self, platform: str, account: int, enabled_flag: bool) -> dict:
+        if platform not in pricing_engine.PLATFORMS or not goofish.is_valid_account(account):
+            raise ValueError("平台或账号无效")
+        all_accounts, enabled = self._read_pool_state(platform)
+        if account not in all_accounts:
+            all_accounts.append(account)
+        if enabled_flag:
+            if account not in enabled:
+                enabled.append(account)
+        else:
+            enabled = [n for n in enabled if n != account]
+        self._save_pool_state(platform, all_accounts, enabled)
+        return self.accounts()
+
+    def remove_account(self, platform: str, account: int) -> dict:
+        if platform not in pricing_engine.PLATFORMS or not goofish.is_valid_account(account):
+            raise ValueError("平台或账号无效")
+        if account == 1:
+            raise ValueError("不能删除默认账号 1")
+        self._check_accounts(platform, [account])
+        path = goofish.state_file_path(edge.ROOT, platform, account)
+        if path.is_file():
+            path.unlink()
+        all_accounts, enabled = self._read_pool_state(platform)
+        all_accounts = [n for n in all_accounts if n != account]
+        enabled = [n for n in enabled if n != account]
+        self._save_pool_state(platform, all_accounts, enabled)
+        self.account_pools[platform].clear_bad(account)
+        return self.accounts()
+
+    def clear_blacklist(self, platform: str, account: int | None = None) -> dict:
+        if platform not in pricing_engine.PLATFORMS:
+            raise ValueError("平台无效")
+        if account is not None and not goofish.is_valid_account(account):
+            raise ValueError("账号无效")
+        self.account_pools[platform].clear_bad(account)
+        return self.accounts()
 
     def import_login_state(self, platform: str, account: int, content: str) -> dict:
-        if platform not in pricing_engine.PLATFORMS or account not in (1, 2):
+        if platform not in pricing_engine.PLATFORMS or not goofish.is_valid_account(account):
             raise ValueError("平台或账号无效")
         self._check_accounts(platform, [account])
         snapshot = goofish.parse_login_state_payload(content, platform)
         summary = goofish.save_login_state_dict(edge.ROOT, platform, account, snapshot)
         with transaction() as db:
-            flag = f"_acct_{platform}_ready" if account == 2 else f"_acct_{platform}_main"
+            flag = f"_acct_{platform}_ready" if account == 2 else f"_acct_{platform}_main" if account == 1 else f"_acct_{platform}_acct_{account}"
             db.execute("INSERT OR REPLACE INTO app_settings VALUES (?,'true',?)", (flag, now()))
             if account == 1:
                 db.execute("INSERT OR REPLACE INTO app_settings VALUES ('_edge_profile_ready','true',?)", (now(),))
+        self._register_and_enable_account(platform, account)
         return summary
 
     def delete_login_state(self, platform: str, account: int) -> dict:
-        if platform not in pricing_engine.PLATFORMS or account not in (1, 2):
+        if platform not in pricing_engine.PLATFORMS or not goofish.is_valid_account(account):
             raise ValueError("平台或账号无效")
         self._check_accounts(platform, [account])
         path = goofish.state_file_path(edge.ROOT, platform, account)
@@ -213,9 +353,15 @@ class SyncManager:
     def configure(self, platform, second):
         if second and not self.accounts()[platform]["ready"]:
             raise ValueError("请先登录账号 2 并确认")
-        with transaction() as db:
-            db.execute("INSERT OR REPLACE INTO app_settings VALUES (?,?,?)",
-                       (f"_acct_{platform}_second", json.dumps(second), now()))
+        all_accounts, enabled = self._read_pool_state(platform)
+        if second:
+            if 2 not in all_accounts:
+                all_accounts.append(2)
+            if 2 not in enabled:
+                enabled.append(2)
+        else:
+            enabled = [n for n in enabled if n != 2]
+        self._save_pool_state(platform, all_accounts, enabled)
         return self.accounts()
 
     def _launch(self, job, active, coro):
@@ -231,12 +377,14 @@ class SyncManager:
             raise ValueError("该账号正在使用中，请先完成登录或采集")
 
     async def open_login_wizard(self, platform="xianyu", account=1):
+        if not goofish.is_valid_account(account):
+            raise ValueError("账号编号无效")
         targets = pricing_engine.PLATFORMS if platform == "both" else [platform]
         for p in targets:
             self._check_accounts(p, [account])
         jobs = []
         for p in targets:
-            active = Active("edge_login", True, platform=p, accounts=(account,))
+            active = Active("edge_login", True, platform=p, accounts={account})
             job = create_job("edge_login", {"platform":p, "account":account}, 1)
             key = job["id"]
             job = update_job(key, status="waiting_human", current_platform=p,
@@ -250,10 +398,11 @@ class SyncManager:
             if not active.resume.is_set() or active.cancel.is_set():
                 raise asyncio.CancelledError
             with transaction() as db:
-                flag = f"_acct_{active.platform}_ready" if account == 2 else f"_acct_{active.platform}_main"
+                flag = f"_acct_{active.platform}_ready" if account == 2 else f"_acct_{active.platform}_main" if account == 1 else f"_acct_{active.platform}_acct_{account}"
                 db.execute("INSERT OR REPLACE INTO app_settings VALUES (?,'true',?)", (flag, now()))
                 if account == 1:
                     db.execute("INSERT OR REPLACE INTO app_settings VALUES ('_edge_profile_ready','true',?)",(now(),))
+            self._register_and_enable_account(active.platform, account)
             update_job(key, status="completed", processed_items=1, message=f"账号 {account} 已确认登录")
         except asyncio.CancelledError:
             update_job(key, status="cancelled", message="已取消")
@@ -263,6 +412,14 @@ class SyncManager:
     def trigger_sync(self, mode, scope="watchlist", grade="all", kit_ids=None, platforms=None, start_paused=False):
         settings = settings_service.get_settings()
         config = self.accounts()
+        rotation_mode = settings.get("account_rotation_mode", "on_failure")
+        max_concurrent = int(settings.get("max_concurrent_accounts", 2))
+        blacklist_ttl = int(settings.get("account_blacklist_ttl", 300))
+        pick_mode = "random" if rotation_mode == "random" else "round_robin"
+
+        self.proxy_pool.set_blacklist_ttl(blacklist_ttl)
+        self.proxy_pool.set_items(parse_proxy_pool(settings.get("proxy_pool", "")))
+
         plans, skipped = [], []
         selected = list(dict.fromkeys(pricing_engine.PLATFORMS if platforms is None else platforms))
         if mode == "pdd_ddk":
@@ -282,19 +439,40 @@ class SyncManager:
                 source = "edge_playwright"
             else:
                 continue
-            browser = source == "edge_playwright"
-            accounts = (1,2) if browser and config[p]["second"] else (1,)
+            use_browser = source == "edge_playwright"
             try:
                 if self.busy(p):
                     raise ValueError("已有任务运行中")
-                if browser:
-                    self._check_accounts(p, accounts)
                 kits = _select(scope, grade, kit_ids or [], [p])
-                if mode == "daily_all" and browser:
+                if mode == "daily_all" and use_browser:
                     kits = [k for k in kits if k["is_watchlist"]]
                 if not kits:
                     raise ValueError("关注清单为空" if scope=="watchlist" else "没有符合条件的模型")
-                plans.append((p,source,accounts[:len(kits)],kits))
+                if use_browser:
+                    enabled_accounts = config[p]["enabled_accounts"]
+                    if not enabled_accounts:
+                        raise ValueError("没有启用的账号，请在设置中添加或启用账号")
+                    pool = self.account_pools[p]
+                    pool.set_blacklist_ttl(blacklist_ttl)
+                    pool.set_items(enabled_accounts)
+                    available = pool.available_items()
+                    if not available:
+                        wait_sec = pool.soonest_available_in(enabled_accounts)
+                        raise ValueError(f"所有启用账号均在冷却中，请约 {wait_sec} 秒后再试")
+                    slot_count = min(len(available), max_concurrent, len(kits))
+                    chosen: list[int] = []
+                    chosen_set: set[int] = set()
+                    for _ in range(slot_count):
+                        acct = pool.pick(mode=pick_mode, exclude=chosen_set)
+                        if acct is None:
+                            break
+                        chosen.append(acct)
+                        chosen_set.add(acct)
+                    accounts = tuple(chosen)
+                    self._check_accounts(p, accounts)
+                else:
+                    accounts = (1,)
+                plans.append((p, source, accounts, kits))
             except ValueError as exc:
                 skipped.append(("闲鱼" if p=="xianyu" else "拼多多")+"："+str(exc))
         jobs = []
@@ -303,10 +481,10 @@ class SyncManager:
             info = dict(scope=scope, grade=grade, kit_ids=kit_ids or [], platforms=[p],
                         batch=batch, source=source)
             a = Active(mode, source=="edge_playwright", platform=p,
-                       accounts=accounts if source=="edge_playwright" else (), scope=info)
+                       accounts=set(accounts) if source=="edge_playwright" else set(), scope=info)
             if start_paused:
                 a.gate.clear()
-            if browser and p=="pdd" and self.cooldown()>time.time():
+            if source=="edge_playwright" and p=="pdd" and self.cooldown()>time.time():
                 a.scope["until"]=self.cooldown()
                 a.gate.clear()
             job = create_job("daily_schedule" if mode=="daily_all" else mode, info, len(kits))
@@ -336,7 +514,7 @@ class SyncManager:
         count = sum(w["quotes"] for w in workers)
         errors = sum(w["errors"] for w in workers)
         current = next((w for w in workers if w["kit"]), {})
-        live = [w for w in workers if w["state"] not in ("done","failed")]
+        live = [w for w in workers if w["state"] not in ("done","failed","rotated")]
         state = final or ("paused" if not a.gate.is_set() else
                           "waiting_human" if live and all(w["state"] in ("verify","cooling") for w in live) else "running")
         valid = sum(w["valid"] for w in workers)
@@ -355,112 +533,196 @@ class SyncManager:
 
     async def _run(self, key, a, source, accounts, kits, settings):
         queue = deque(kits)
+        pool = self.account_pools[a.platform]
+        rotation_mode = settings.get("account_rotation_mode", "on_failure")
+        pick_mode = "random" if rotation_mode == "random" else "round_robin"
+        blacklist_ttl = int(settings.get("account_blacklist_ttl", 300))
+        proxy_list = parse_proxy_pool(settings.get("proxy_pool", ""))
+        self.proxy_pool.set_blacklist_ttl(blacklist_ttl)
+        self.proxy_pool.set_items(proxy_list)
+
         for n in accounts:
             a.workers[n] = dict(account=n, state="starting", kit=None, name="", done=0, quotes=0, valid=0, filtered=0, errors=0)
             a.confirms[n] = asyncio.Event()
         self._report(key,a)
 
-        async def worker(n):
+        async def worker(initial_account):
+            current_acct = initial_account
             empty_streak = 0
             retry = None
-            w = a.workers[n]
-            async def cool(until,reason):
-                a.confirms[n].clear()
-                w.update(state="cooling",until=until,prompt=reason)
-                self._report(key,a)
-                await a.confirms[n].wait()
-                w.pop("until",None)
-                w.update(state="idle")
-                await a.gate.wait()
 
-            def verify(msg):
-                w.update(state="verify", prompt=msg)
-                self._report(key,a)
-            try:
-                await a.gate.wait()
-                if a.uses_edge and a.platform=="pdd" and self.cooldown(n)>time.time():
-                    await cool(self.cooldown(n),"账号处于冷却期")
-                async with AsyncExitStack() as stack:
-                    if a.uses_edge:
-                        page = await stack.enter_async_context(edge.browser(a.platform,n))
-                    else:
-                        client = await stack.enter_async_context(httpx.AsyncClient(timeout=15))
-                    failures = 0
-                    while queue or retry is not None:
-                        if a.uses_edge and w["done"]:
-                            await edge.delay()
-                        await self.dispatch(a,n)
-                        if (not queue and retry is None) or a.cancel.is_set():
-                            break
-                        kit = retry if retry is not None else queue.popleft()
-                        retry = None
-                        w.update(state="running", kit=kit["id"], name=kit["name_zh"])
-                        self._report(key,a)
-                        try:
-                            if a.uses_edge:
-                                rows = await edge.collect(page,kit[a.platform+"_url"],verify,a.confirms[n],a.cancel)
+            while not a.cancel.is_set():
+                w = a.workers[current_acct]
+                proxy = self.proxy_pool.pick(mode=pick_mode) if (a.uses_edge and proxy_list) else None
+                rotate_reason = None
+                rotate_proxy = False
+                in_flight = None
+
+                async def cool(until, reason):
+                    a.confirms[current_acct].clear()
+                    w.update(state="cooling", until=until, prompt=reason)
+                    self._report(key, a)
+                    await a.confirms[current_acct].wait()
+                    w.pop("until", None)
+                    w.update(state="idle")
+                    await a.gate.wait()
+
+                def verify(msg):
+                    w.update(state="verify", prompt=msg)
+                    self._report(key, a)
+
+                try:
+                    await a.gate.wait()
+                    if a.uses_edge and a.platform == "pdd" and self.cooldown(current_acct) > time.time():
+                        await cool(self.cooldown(current_acct), "账号处于冷却期")
+                    async with AsyncExitStack() as stack:
+                        if a.uses_edge:
+                            if proxy is not None:
+                                page = await stack.enter_async_context(
+                                    edge.browser(a.platform, current_acct, proxy_server=proxy)
+                                )
                             else:
-                                provider = pdd_ddk if source=="pdd_ddk" else third_party_api
-                                rows = await provider.fetch_kit_listings(kit,a.platform,settings,client)
-                            if a.uses_edge and a.platform=="pdd":
-                                empty_streak = 0 if rows else empty_streak+1
-                                if empty_streak>=3:
-                                    empty_streak = 0
-                                    retry = kit
-                                    await cool(self.hold(a,600,n),"连续三次无结果，请检查搜索页")
-                                    continue
-                        except edge.PlatformBusy as exc:
-                            retry = kit
-                            empty_streak = 0
-                            if exc.platform_wide:
-                                self.hold(a,exc.seconds)
-                                w.update(state="idle")
-                                self._report(key,a)
-                            else:
-                                await cool(self.hold(a,exc.seconds,n),"业务繁忙")
-                            continue
-                        except Exception as exc:
-                            failures += 1
-                            if failures >= 3 or not a.uses_edge or "closed" in str(exc).lower():
-                                raise
-                            w.update(errors=w["errors"]+1,error=str(exc)[:140])
-                            rows = []
+                                page = await stack.enter_async_context(
+                                    edge.browser(a.platform, current_acct)
+                                )
                         else:
-                            failures = 0
-                        if a.cancel.is_set():
-                            raise asyncio.CancelledError
-                        stats = dict(raw=0, valid=0, filtered=0)
-                        if rows:
-                            # Commit one result atomically before advancing the platform counter.
-                            stats = pricing_engine.ingest_listings(kit["id"],a.platform,rows,source)["batch_stats"]
-                            if a.uses_edge and n==1 and not w.get("bound"):
-                                with transaction() as db:
-                                    db.execute("INSERT OR REPLACE INTO app_settings VALUES ('_edge_profile_ready','true',?)",(now(),))
-                                w["bound"]=True
-                        w.update(done=w["done"]+1,quotes=w["quotes"]+stats["raw"],
-                                 valid=w["valid"]+stats["valid"],filtered=w["filtered"]+stats["filtered"],kit=None,name="",state="idle")
-                        self._report(key,a)
-                w["state"]="done"
-            except asyncio.CancelledError:
-                if a.cancel.is_set():
-                    raise
-                w.update(state="failed",errors=w["errors"]+1,error="浏览器已关闭")
-            except Exception as exc:
-                w.update(state="failed",errors=w["errors"]+1,error=str(exc)[:160])
-            finally:
-                if not a.cancel.is_set():
-                    self._report(key,a)
+                            client = await stack.enter_async_context(httpx.AsyncClient(timeout=15))
+                        failures = 0
+                        while queue or retry is not None:
+                            if a.uses_edge and w["done"]:
+                                await edge.delay()
+                            await self.dispatch(a, current_acct)
+                            if (not queue and retry is None) or a.cancel.is_set():
+                                break
+                            kit = retry if retry is not None else queue.popleft()
+                            retry = None
+                            in_flight = kit
+                            w.update(state="running", kit=kit["id"], name=kit["name_zh"])
+                            self._report(key, a)
+                            try:
+                                if a.uses_edge:
+                                    rows = await edge.collect(
+                                        page, kit[a.platform+"_url"], verify, a.confirms[current_acct], a.cancel
+                                    )
+                                else:
+                                    provider = pdd_ddk if source=="pdd_ddk" else third_party_api
+                                    rows = await provider.fetch_kit_listings(kit, a.platform, settings, client)
+                                if a.uses_edge and a.platform=="pdd":
+                                    empty_streak = 0 if rows else empty_streak+1
+                                    if empty_streak>=3:
+                                        empty_streak = 0
+                                        retry = kit
+                                        in_flight = None
+                                        await cool(self.hold(a, 600, current_acct), "连续三次无结果，请检查搜索页")
+                                        continue
+                            except edge.PlatformBusy as exc:
+                                retry = kit
+                                in_flight = None
+                                empty_streak = 0
+                                if exc.platform_wide:
+                                    self.hold(a, exc.seconds)
+                                    w.update(state="idle")
+                                    self._report(key, a)
+                                else:
+                                    await cool(self.hold(a, exc.seconds, current_acct), "业务繁忙")
+                                continue
+                            except (goofish.LoginRequiredError, goofish.RiskControlError) as exc:
+                                queue.appendleft(kit)
+                                in_flight = None
+                                rotate_reason = str(exc)[:140]
+                                rotate_proxy = isinstance(exc, goofish.RiskControlError) and bool(proxy)
+                                w.update(errors=w["errors"]+1, error=rotate_reason)
+                                break
+                            except Exception as exc:
+                                failures += 1
+                                w.update(errors=w["errors"]+1, error=str(exc)[:140])
+                                if not a.uses_edge:
+                                    in_flight = None
+                                    raise
+                                if failures >= 3 or "closed" in str(exc).lower():
+                                    queue.appendleft(kit)
+                                    in_flight = None
+                                    rotate_reason = str(exc)[:140] or "连续异常"
+                                    rotate_proxy = bool(proxy)
+                                    break
+                                rows = []
+                            else:
+                                failures = 0
+                            if a.cancel.is_set():
+                                raise asyncio.CancelledError
+                            in_flight = None
+                            stats = dict(raw=0, valid=0, filtered=0)
+                            if rows:
+                                # Commit one result atomically before advancing the platform counter.
+                                stats = pricing_engine.ingest_listings(kit["id"], a.platform, rows, source)["batch_stats"]
+                                if a.uses_edge and current_acct==1 and not w.get("bound"):
+                                    with transaction() as db:
+                                        db.execute("INSERT OR REPLACE INTO app_settings VALUES ('_edge_profile_ready','true',?)", (now(),))
+                                    w["bound"] = True
+                            w.update(done=w["done"]+1, quotes=w["quotes"]+stats["raw"],
+                                     valid=w["valid"]+stats["valid"], filtered=w["filtered"]+stats["filtered"],
+                                     kit=None, name="", state="idle")
+                            self._report(key, a)
+                    if not rotate_reason:
+                        w.update(state="done", kit=None, name="")
+                        break
+                except asyncio.CancelledError:
+                    if a.cancel.is_set():
+                        raise
+                    if in_flight is not None:
+                        queue.appendleft(in_flight)
+                        in_flight = None
+                    if retry is not None:
+                        queue.appendleft(retry)
+                        retry = None
+                    if a.uses_edge and queue:
+                        rotate_reason = "浏览器已关闭"
+                    else:
+                        w.update(state="failed", kit=None, name="", errors=w["errors"]+1, error="浏览器已关闭")
+                        break
+                except Exception as exc:
+                    if retry is not None:
+                        queue.appendleft(retry)
+                        retry = None
+                    w.update(state="failed", kit=None, name="", errors=w["errors"]+1, error=str(exc)[:160])
+                    break
+                finally:
+                    if not a.cancel.is_set():
+                        self._report(key, a)
+
+                if rotate_reason and a.uses_edge and not a.cancel.is_set():
+                    pool.mark_bad(current_acct, reason=rotate_reason, ttl=blacklist_ttl)
+                    if rotate_proxy and proxy:
+                        self.proxy_pool.mark_bad(proxy, reason=rotate_reason, ttl=blacklist_ttl)
+                    replacement = pool.pick(mode=pick_mode, exclude=set(a.accounts)) if queue else None
+                    a.accounts.discard(current_acct)
+                    if replacement is not None and queue:
+                        w.update(state="rotated", kit=None, name="",
+                                 error=f"{rotate_reason}（已切换至账号 {replacement}）")
+                        a.accounts.add(replacement)
+                        a.workers[replacement] = dict(
+                            account=replacement, state="starting", kit=None, name="",
+                            done=0, quotes=0, valid=0, filtered=0, errors=0
+                        )
+                        a.confirms[replacement] = asyncio.Event()
+                        current_acct = replacement
+                        empty_streak = 0
+                        self._report(key, a)
+                        continue
+                    w.update(state="failed", kit=None, name="", error=rotate_reason)
+                    self._report(key, a)
+                    break
 
         try:
             async with asyncio.TaskGroup() as group:
                 for n in accounts:
                     group.create_task(worker(n))
-            failed = queue or any(w["errors"] for w in a.workers.values())
-            self._report(key,a,"failed" if failed else "completed")
+            failed = bool(queue) or any(w["state"] == "failed" for w in a.workers.values())
+            self._report(key, a, "failed" if failed else "completed")
         except asyncio.CancelledError:
-            self._report(key,a,"cancelled")
+            self._report(key, a, "cancelled")
         except Exception as exc:
-            update_job(key,status="failed",message=str(exc)[:250])
+            update_job(key, status="failed", message=str(exc)[:250])
 
     def pause_job(self, job_id):
         a = self.active.get(job_id)
