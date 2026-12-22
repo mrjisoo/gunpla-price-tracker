@@ -141,7 +141,11 @@ def list_kits(
         settings = read_settings(db)
         fx = rate_for(db, week[-1], settings)["suan_rate"]
         metric = metric or settings["default_metric"]
-        price_key = {"min": "min_price_cny", "low_cluster": "low_cluster_avg_cny"}[metric]
+        price_key = {
+            "min": "min_price_cny",
+            "low_cluster": "low_cluster_avg_cny",
+            "mainstream": "mainstream_price_cny",
+        }[metric]
         kits = [
             unpack_kit(r)
             for r in db.execute(
@@ -211,10 +215,15 @@ def list_kits(
         prices = [history[key].get(day) for day in week]
         non_none = [price for price in prices if price is not None]
         delta = round(non_none[-1] - non_none[0], 2) if len(non_none) >= 2 else None
+        xy_snap = snaps.get("xianyu") or {}
         kit.update(
             xianyu=snaps.get("xianyu"),
             pdd=snaps.get("pdd"),
             all=snaps.get("all"),
+            xianyu_min_price_cny=xy_snap.get("min_price_cny"),
+            xianyu_min_suan=xy_snap.get("min_suan"),
+            xianyu_mainstream_price_cny=xy_snap.get("mainstream_price_cny"),
+            xianyu_mainstream_suan=xy_snap.get("mainstream_suan"),
             xianyu_links=top_links.get((key, "xianyu"), []),
             pdd_links=top_links.get((key, "pdd"), []),
             price_cny=chosen.get(price_key),
@@ -275,8 +284,8 @@ def get_kit_trend(kit_id: int, days: int = 30) -> dict:
             field.removesuffix("_cny"): [
                 row.get(field, 0 if field == "valid_count" else None) for row in rows
             ]
-            for field in ("min_price_cny", "low_cluster_avg_cny", "min_suan",
-                          "low_cluster_suan", "valid_count")
+            for field in ("min_price_cny", "low_cluster_avg_cny", "mainstream_price_cny",
+                          "min_suan", "low_cluster_suan", "mainstream_suan", "valid_count")
         }
     return result
 

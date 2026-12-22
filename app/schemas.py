@@ -194,7 +194,7 @@ class Settings(Model):
     low_cluster_max_k: PositiveInt = 5
     bait_guard_enabled: bool = True
     bait_ratio: float = Field(0.72, gt=0, lt=1)
-    default_metric: Literal["low_cluster", "min"] = "low_cluster"
+    default_metric: Literal["low_cluster", "mainstream", "min"] = "low_cluster"
     buy_threshold_mode: Literal["fx_rate", "custom"] = "fx_rate"
     global_target_suan: PositiveFloat = 4.0
     pdd_client_id: str = ""

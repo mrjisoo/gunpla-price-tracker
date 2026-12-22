@@ -13,7 +13,7 @@ Platform = Literal["all", "xianyu", "pdd"]
 @router.get("")
 def kits(
     grade: str = "all", edition_type: str = "all", platform: Platform = "all",
-    metric: Literal["min", "low_cluster"] | None = None, buy_only: bool = False,
+    metric: Literal["min", "low_cluster", "mainstream"] | None = None, buy_only: bool = False,
     watchlist_only: bool = False, priced_only: bool = False, q: str = "",
     sort: Literal["suan_asc", "suan_delta_asc", "price_asc", "drop_7d_desc",
                   "msrp_desc", "code_asc"] = "suan_asc",

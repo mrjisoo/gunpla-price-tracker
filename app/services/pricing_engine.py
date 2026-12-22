@@ -176,6 +176,40 @@ def low_cluster(prices: list[float], settings: dict) -> list[float]:
     return [p for p in prices[: settings["low_cluster_max_k"]] if p <= cutoff]
 
 
+def _percentile(sorted_vals: list[float], p: float) -> float:
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (len(sorted_vals) - 1) * p
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = pos - lo
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac
+
+
+def mainstream_price(prices: list[float]) -> float | None:
+    """Compute a robust mainstream price using IQR filtering and trimmed mean."""
+    if not prices:
+        return None
+    n = len(prices)
+    if n <= 2:
+        return round(mean(prices), 2)
+    if n <= 4:
+        return round(median(prices), 2)
+    q1 = _percentile(prices, 0.25)
+    q3 = _percentile(prices, 0.75)
+    iqr = q3 - q1
+    if iqr > 0:
+        filtered = [p for p in prices if q1 - 1.5 * iqr <= p <= q3 + 1.5 * iqr]
+        if not filtered:
+            filtered = prices
+    else:
+        filtered = prices
+    k = max(1, int(len(filtered) * 0.15))
+    if len(filtered) - 2 * k >= 1:
+        return round(mean(filtered[k:-k]), 2)
+    return round(median(filtered), 2)
+
+
 def snapshot(
     db: Connection,
     kit: dict,
@@ -196,10 +230,12 @@ def snapshot(
         "fx_suan": fx,
         "min_price_cny": None,
         "low_cluster_avg_cny": None,
+        "mainstream_price_cny": None,
         "top3_avg_cny": None,
         "median_price_cny": None,
         "min_suan": None,
         "low_cluster_suan": None,
+        "mainstream_suan": None,
     }
     if prices:
         cluster = low_cluster(prices, settings)
@@ -207,28 +243,33 @@ def snapshot(
             for row in valid[: len(cluster)]:
                 row["in_low_cluster"] = 1
         avg = round(mean(cluster), 2)
+        ms = mainstream_price(prices)
         metrics.update(
             min_price_cny=prices[0],
             low_cluster_avg_cny=avg,
+            mainstream_price_cny=ms,
             top3_avg_cny=round(mean(prices[:3]), 2),
             median_price_cny=round(median(prices), 2),
             min_suan=suan(prices[0], kit["msrp_jpy"]),
             low_cluster_suan=suan(avg, kit["msrp_jpy"]),
+            mainstream_suan=suan(ms, kit["msrp_jpy"]) if ms is not None else None,
         )
     value = metrics[settings["default_metric"] + "_suan"]
     metrics.update(buy_signal=buy_signal(value, kit, settings, fx), updated_at=now())
     db.execute(
         """
         INSERT INTO daily_price_snapshots
-        (kit_id,snapshot_date,platform,min_price_cny,low_cluster_avg_cny,top3_avg_cny,
-         median_price_cny,valid_count,filtered_count,fx_suan,min_suan,low_cluster_suan,buy_signal,updated_at)
-        VALUES (:kit_id,:snapshot_date,:platform,:min_price_cny,:low_cluster_avg_cny,:top3_avg_cny,
-         :median_price_cny,:valid_count,:filtered_count,:fx_suan,:min_suan,:low_cluster_suan,:buy_signal,:updated_at)
+        (kit_id,snapshot_date,platform,min_price_cny,low_cluster_avg_cny,mainstream_price_cny,top3_avg_cny,
+         median_price_cny,valid_count,filtered_count,fx_suan,min_suan,low_cluster_suan,mainstream_suan,buy_signal,updated_at)
+        VALUES (:kit_id,:snapshot_date,:platform,:min_price_cny,:low_cluster_avg_cny,:mainstream_price_cny,:top3_avg_cny,
+         :median_price_cny,:valid_count,:filtered_count,:fx_suan,:min_suan,:low_cluster_suan,:mainstream_suan,:buy_signal,:updated_at)
         ON CONFLICT(kit_id,snapshot_date,platform) DO UPDATE SET
         min_price_cny=:min_price_cny, low_cluster_avg_cny=:low_cluster_avg_cny,
-        top3_avg_cny=:top3_avg_cny, median_price_cny=:median_price_cny, valid_count=:valid_count,
+        mainstream_price_cny=:mainstream_price_cny, top3_avg_cny=:top3_avg_cny,
+        median_price_cny=:median_price_cny, valid_count=:valid_count,
         filtered_count=:filtered_count, fx_suan=:fx_suan, min_suan=:min_suan,
-        low_cluster_suan=:low_cluster_suan, buy_signal=:buy_signal, updated_at=:updated_at
+        low_cluster_suan=:low_cluster_suan, mainstream_suan=:mainstream_suan,
+        buy_signal=:buy_signal, updated_at=:updated_at
     """,
         metrics,
     )

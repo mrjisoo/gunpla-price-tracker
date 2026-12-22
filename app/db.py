@@ -59,6 +59,15 @@ def init_db(path: str | Path | None = None) -> None:
     with closing(connect(path)) as db, db:
         if db.execute("PRAGMA user_version").fetchone()[0] < 1:
             db.executescript(SCHEMA)
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            cols = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(daily_price_snapshots)")
+            }
+            for col in ("mainstream_price_cny", "mainstream_suan"):
+                if col not in cols:
+                    db.execute(f"ALTER TABLE daily_price_snapshots ADD COLUMN {col} REAL")
+            db.execute("PRAGMA user_version=2")
 
 
 SCHEMA = """
@@ -119,6 +128,7 @@ CREATE TABLE IF NOT EXISTS daily_price_snapshots (
     platform TEXT NOT NULL,
     min_price_cny REAL,
     low_cluster_avg_cny REAL,
+    mainstream_price_cny REAL,
     top3_avg_cny REAL,
     median_price_cny REAL,
     valid_count INTEGER NOT NULL DEFAULT 0,
@@ -126,6 +136,7 @@ CREATE TABLE IF NOT EXISTS daily_price_snapshots (
     fx_suan REAL NOT NULL,
     min_suan REAL,
     low_cluster_suan REAL,
+    mainstream_suan REAL,
     buy_signal TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (kit_id, snapshot_date, platform)
@@ -150,6 +161,6 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS raw_day ON raw_listings(kit_id, capture_date, platform);
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 COMMIT;
 """

@@ -9,7 +9,7 @@ const money = n => '¥' + Number(n).toLocaleString('zh-CN',{maximumFractionDigit
 const time = s => h(s?.replace('T',' ').slice(0,19))
 const platform = {xianyu:'闲鱼',pdd:'拼多多'}
 const editions = {regular:'通贩',pb_limited:'PB网限',gundam_base:'基地限定',event_limited:'展会/特别限定'}
-const metrics = {low_cluster:'低位均价',min:'有效最低价'}
+const metrics = {low_cluster:'低位均价',mainstream:'主流价',min:'最低价'}
 const grades = {RG:'RG',MG:'MG',PG:'PG'}
 const icons = {
   plug:'M9 3v5m6-5v5M5 8h14m-12 0v4a5 5 0 0010 0V8m-5 9v5',
@@ -113,7 +113,16 @@ function spark(k) {
   const color=d==null||d===0?'muted':d<0?'green':'red'
   return `<div class="${color}"><svg class="spark" viewBox="0 0 90 28"><polyline points="${points.join(' ')}" fill="none" stroke="currentColor" stroke-width="2"/>${points.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="2" fill="currentColor"/>`).join('')}</svg>${d==null?'':tag((d<0?'-':d>0?'+':'')+money(Math.abs(d)),color)}</div>`
 }
-const priceField = m => m==='min'?'min_price':'low_cluster_avg'
+const priceField = m => m==='min'?'min_price':m==='mainstream'?'mainstream_price':'low_cluster_avg'
+function xianyuSummary(k) {
+  const min=k.xianyu_min_price_cny??k.xianyu?.min_price_cny
+  const ms=k.xianyu_mainstream_price_cny??k.xianyu?.mainstream_price_cny
+  if(min==null&&ms==null)return ''
+  const parts=[]
+  if(min!=null)parts.push(`最低 ${money(min)} (${fixed(k.xianyu_min_suan??k.xianyu?.min_suan)}算)`)
+  if(ms!=null)parts.push(`主流 ${money(ms)} (${fixed(k.xianyu_mainstream_suan??k.xianyu?.mainstream_suan)}算)`)
+  return `<small class="xy-summary">闲鱼${parts.join(' · ')}</small>`
+}
 function quote(k,p) {
   const m=query.metric,key=priceField(m)+'_cny',s=k[p],price=s?.[key]
   const other=k[p==='xianyu'?'pdd':'xianyu']?.[key]
@@ -123,8 +132,10 @@ function quote(k,p) {
   const chips=items.length?`<div class="price-links">${items.map(r=>
     `<a class="plink ${r.in_low_cluster?'cluster':''}" href="${h(r.item_url)}" target="_blank" rel="noopener noreferrer" title="${h(r.title)}">${money(r.price_cny)} ↗</a>`
   ).join('')}</div>`:''
+  const extra=p==='xianyu'&&s.min_price_cny!=null
+    ?`<small>最低价 ${money(s.min_price_cny)} (${fixed(s.min_suan)}算)${s.mainstream_price_cny!=null?` · 主流价 ${money(s.mainstream_price_cny)} (${fixed(s.mainstream_suan)}算)`:''}</small>`:''
   return label+(other!=null&&price<=other?tag('更低','green'):'')+
-    `<b title="${h(s.snapshot_date)}">${money(price)}</b><small>${fixed(s[m+'_suan'])} 算 · ${Number(s.valid_count)}条</small>${chips}`
+    `<b title="${h(s.snapshot_date)}">${money(price)}</b><small>${fixed(s[m+'_suan'])} 算 · ${Number(s.valid_count)}条</small>${extra}${chips}`
 }
 function headline(k) {
   if(k.price_cny==null) return '<small>暂无报价</small>'
@@ -161,6 +172,7 @@ function tile(k){
     <div class="tile-data"><div class="row">${badges(k)}<span class="grow"></span>${star(k)}</div>
     ${btn('detail',k.name_zh,k.id,'flat name')}
     <small>定价 ¥${Number(k.msrp_jpy).toLocaleString()} JPY · 折合 ¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</small>
+    ${xianyuSummary(k)}
     <div class="tile-quote">${headline(k)}${btn('detail','详情 ›',k.id,'flat')}</div></div></div>`
 }
 document.addEventListener('error',e=>{
@@ -178,7 +190,7 @@ function render() {
     <td>${star(k)}</td>
     <td><div class="model"><span class="grade ${h(k.grade)}">${h(k.grade)}</span><div>${btn('detail',k.name_zh,k.id,'flat name')}<small>${h(k.code)}</small></div></div></td>
     <td>${h(editions[k.edition_type])}</td><td>¥${Number(k.msrp_jpy).toLocaleString()} <small class="currency">JPY</small></td>
-    <td>¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</td><td>${headline(k)}</td><td>${spark(k)}</td>
+    <td>¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</td><td>${headline(k)}${xianyuSummary(k)}</td><td>${spark(k)}</td>
     <td>${btn('detail','详情 ›',k.id,'flat')}</td></tr>`).join('')||
     '<tr><td colspan="8" class="empty">没有匹配的模型，请调整筛选条件</td></tr>'
   if($('#matchCount'))$('#matchCount').textContent=`共 ${kits.length} 款`
