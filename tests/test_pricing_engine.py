@@ -34,6 +34,7 @@ def test_cluster(kit, db):
 def test_signal(kit):
     assert engine.suan(500, 10000) == 5.00
     set_manual_override(4)
+    update_settings({"default_metric": "low_cluster"})
     assert quote(kit, 200)["buy_signal"] == "HIGH"
     assert quote(kit, 180)["buy_signal"] == "WATCH"
     assert quote(kit, 160)["buy_signal"] == "BUY_NOW"

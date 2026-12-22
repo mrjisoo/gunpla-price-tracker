@@ -9,7 +9,7 @@ const money = n => '¥' + Number(n).toLocaleString('zh-CN',{maximumFractionDigit
 const time = s => h(s?.replace('T',' ').slice(0,19))
 const platform = {xianyu:'闲鱼',pdd:'拼多多'}
 const editions = {regular:'通贩',pb_limited:'PB网限',gundam_base:'基地限定',event_limited:'展会/特别限定'}
-const metrics = {low_cluster:'低位均价',mainstream:'主流价',min:'最低价'}
+const metrics = {mainstream:'主流价',low_cluster:'低位均价',min:'最低价'}
 const grades = {RG:'RG',MG:'MG',PG:'PG'}
 const icons = {
   plug:'M9 3v5m6-5v5M5 8h14m-12 0v4a5 5 0 0010 0V8m-5 9v5',
@@ -65,7 +65,7 @@ async function api(url,method='GET',data) {
   return result
 }
 const post = (url,data)=>api(url,'POST',data)
-const query = {grade:'all',edition_type:'all',platform:'all',metric:'low_cluster',sort:'suan_asc',q:'',
+const query = {grade:'all',edition_type:'all',platform:'all',metric:'mainstream',sort:'suan_asc',q:'',
   buy_only:false,watchlist_only:false,priced_only:false}
 let overview, kits=[], page=1, revision=0, searchTimer
 const pageSize=50
@@ -103,7 +103,7 @@ function controls() {
 
     Object.entries({buy_only:'只看好价',watchlist_only:'只看关注',priced_only:'仅看有报价'}).map(([key,label])=>btn('toggle',label,key,'chip '+(query[key]?'active':''))).join('')
   $('#filters').insertAdjacentHTML('beforeend',btn('autoPage','抓当前页闲鱼','','accent'))
-  $('#best').textContent=(platform[query.platform]||'最优')+'报价'
+  $('#best').textContent=(platform[query.platform]||'最优')+metrics[query.metric]
 }
 function spark(k) {
   const values=k.sparkline.filter(Number.isFinite), d=k.price_delta_7d
@@ -142,7 +142,7 @@ function headline(k) {
   const signal={BUY_NOW:'好价',WATCH:'接近',HIGH:'偏高'}[k.buy_signal]
   const d=k.suan_delta
   return `<b>${money(k.price_cny)}</b> ${tag(fixed(k.suan)+' 算 · '+signal,k.buy_signal)}
-    <small>${d===0?'与汇率持平':(d<0?'低于汇率 ':'高于汇率 +')+fixed(Math.abs(d))+'算'}</small>`
+    <small>${h(metrics[query.metric])} · ${d===0?'与汇率持平':(d<0?'低于汇率 ':'高于汇率 +')+fixed(Math.abs(d))+'算'}</small>`
 }
 const visibleKits=()=>kits.slice((page-1)*pageSize,page*pageSize)
 let layout=localStorage.kitLayout==='list'?'list':'grid'
@@ -238,7 +238,7 @@ const submit=label=>`<button class="primary">${label}</button>`
 const table=(headers,rows)=>`<div class="scroll space"><table><thead><tr>${headers.map(t=>`<th>${t}</th>`).join('')}</tr></thead><tbody>${rows.join('')||`<tr><td colspan="${headers.length}" class="empty">暂无记录</td></tr>`}</tbody></table></div>`
 
 let kit,chart,trendData,samples,trendId=0,auditId=0
-const view={days:'30',unit:'suan',measure:'low_cluster',tab:'valid',source:'all',date:''}
+const view={days:'30',unit:'suan',measure:'mainstream',tab:'valid',source:'all',date:''}
 const observer=new ResizeObserver(()=>chart?.resize())
 function dispose() {
   observer.disconnect()
@@ -376,7 +376,7 @@ function algoInfo() {
     <li><b>闲鱼求购 / 收货 / 展示贴自动拦截</b>：自动识别并剔除「收MG自由」「180收」「求购」「诚收」「高价回收」「只换不卖」「仅展示/不卖」等非真实出售贴。</li>
     <li><b>全新未拼 &amp; 正版万代过滤</b>：闲鱼抓价强制校验标明「全新/未拼/未拆」，并自动过滤定金、尾款、空盒、补件、杀肉、水贴、地台、素组/已拼二手、代工以及大班/高高/桃子等国产非万代商品（关键词可在「规则与设置」增删）。</li>
     <li><b>防串款 + 合理「几算」区间 + 防孤立引流低价</b>：校验比例与版本（如搜索 MG 自由2.0 时自动排除 RG 自由、强袭自由、彩透/电镀/PB限定版）；通贩过滤低于 2.5 算或高于 12.0 算的异常价（限定版上限 25.0 算）；若有效样本 ≥3 条且最低第 1 条比第 2 条便宜超 28%，标记为疑似引流低价不计入均价。</li>
-    <li><b>低位聚类均价（默认参考价）</b>：将校验通过的真实出售链接从低到高排序，仅取<b>最低价至 +4% 区间内（最多前 5 条）</b>求均值。例如有效价为 200、201、210、270 元时，只取 200 与 201 算得 200.50 元，高价 210、270 自动忽略。</li>
+    <li><b>主流价（默认参考价）与低位聚类均价</b>：默认展示主流价，即对校验通过的有效售价先做四分位距（IQR）去极值，再做双侧 15% 截尾均值（样本少于 5 条时取中位数或均值），减少个别极低价或极高价的影响；同时保留低位聚类均价（取最低价至 +4% 区间内最多前 5 条均值）与最低价，可在筛选器中切换查看。</li>
   </ol>
   <p class="space">提示：点开任意模型的<b>「详情/曲线」→「报价样本核验」</b>，可以逐条查看每一条原始闲鱼/拼多多链接、价格，以及哪些被标记为「计入低位均价」、哪些因为「求购/定金/串款」被拦截。</p>
   </article>`)

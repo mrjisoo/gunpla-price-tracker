@@ -79,6 +79,14 @@ def test_xianyu_min_and_mainstream_api_and_trend(db, kit, monkeypatch):
         [{"title": f"测试 #{i}", "price_cny": p} for i, p in enumerate(prices)],
     )
     with TestClient(app) as client:
+        assert client.get("/api/settings").json()["default_metric"] == "mainstream"
+
+        default_rows = client.get("/api/kits?priced_only=true").json()
+        assert len(default_rows) == 1
+        assert default_rows[0]["price_cny"] == 190.75
+        assert default_rows[0]["price_cny"] == default_rows[0]["xianyu_mainstream_price_cny"]
+        assert default_rows[0]["suan"] == default_rows[0]["xianyu_mainstream_suan"]
+
         rows = client.get("/api/kits?metric=mainstream&platform=xianyu&priced_only=true").json()
         assert len(rows) == 1
         item = rows[0]
