@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "高达胶价雷达 · 采集助手",
+  "version": "1.0.0",
+  "description": "采集当前闲鱼、拼多多页面的模型报价，回传本地胶价看板，支持逐款引导巡检。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*",
+    "https://www.goofish.com/*",
+    "https://2.taobao.com/*",
+    "https://s.2.taobao.com/*",
+    "https://mobile.yangkeduo.com/*",
+    "https://yangkeduo.com/*",
+    "https://www.pinduoduo.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "高达胶价雷达采集助手"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.goofish.com/*",
+        "https://2.taobao.com/*",
+        "https://s.2.taobao.com/*",
+        "https://mobile.yangkeduo.com/*",
+        "https://yangkeduo.com/*",
+        "https://www.pinduoduo.com/*"
+      ],
+      "js": [
+        "content.js"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+"""Gunpla Price Tracker."""

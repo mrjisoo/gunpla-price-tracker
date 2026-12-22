@@ -1,0 +1,25 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.tmp_pytest/
+.tmp_pytest_cache/
+.ruff_cache/
+
+# Local runtime database, user browser session & archives (keep app/data/catalog_seed.json!)
+/data/
+/archives/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

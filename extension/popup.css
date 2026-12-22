@@ -1,0 +1,31 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#58f0cc;--line:#2a4054}
+body{width:360px;margin:0;padding:14px;font:12px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:#c2d4e6;background:radial-gradient(ellipse at 0 0,#163844,transparent 55%),#09111d}
+header,section,details{display:grid;gap:8px}
+header{padding:2px 3px}
+div,label{display:flex;align-items:center;justify-content:space-between;gap:4px}
+h1,h2{margin:0;color:#f2f8ff;font-size:17px;letter-spacing:.5px}
+h2{font-size:14px}
+h1{margin-right:auto;padding-left:4px}
+i{color:var(--mint);font:bold 12px monospace;margin-right:8px}
+a,strong,#fx,.online{color:var(--mint);text-decoration:none}
+#health:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#ff9958}
+#health.online:before{background:var(--mint);box-shadow:0 0 9px #45ffd4}
+section{margin-top:12px;padding:12px;background:#111e2eee;border:1px solid var(--line);border-radius:12px;grid-template-columns:minmax(0,1fr)}
+input,select,button{min-width:0;font:inherit;border-radius:6px;border:1px solid var(--line);padding:7px;background:#0b1522;color:#ebf6ff;accent-color:var(--mint)}
+input[type=checkbox]{margin:0}
+#base,#kit,#search{width:100%}
+button,summary,select,label{cursor:pointer}
+button{font-weight:600;background:#213449;white-space:nowrap}
+button:hover:not(:disabled),select:hover{border-color:var(--mint)}
+button:disabled{opacity:.45;cursor:default}
+.primary{color:#08251f;background:var(--mint);font-size:14px}
+#next,#load{color:var(--mint);background:#13393c}
+#next,#pause,#stop{flex:1}
+progress{width:100%;height:6px;accent-color:var(--mint)}
+output{overflow-wrap:anywhere;color:#a0b8cf}
+output:empty{display:none}
+#result{padding:7px;background:#0b1522;border-radius:6px;color:var(--mint)}
+#notice,#error{color:#ffc066}
+details{margin:10px 3px 0;color:#91a9c2}
+summary{margin-bottom:5px}

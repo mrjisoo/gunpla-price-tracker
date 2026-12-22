@@ -1,0 +1,61 @@
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+
+from ..schemas import Model, Platform
+from ..services.sync_service import get_extension_queue, list_jobs, manager
+
+router = APIRouter(prefix="/api/sync")
+Grade = Literal["all", "MG", "RG", "PG"]
+
+
+class Trigger(Model):
+    mode: Literal["fx_only", "pdd_ddk", "edge_playwright", "daily_all", "auto"]
+    scope: Literal["all", "watchlist", "grade", "kit_ids", "priced", "unpriced", "missing_today"] = "watchlist"
+    grade: Grade = "all"
+    kit_ids: list[int] = []
+    platforms: list[Platform] = ["xianyu", "pdd"]
+
+
+@router.get("/jobs")
+def jobs(limit: int = Query(30, ge=1, le=500)) -> list[dict]:
+    return list_jobs(limit)
+
+
+@router.post("/open-login")
+async def open_login(platform: Literal["xianyu", "pdd", "both"] = "xianyu") -> dict:
+    try:
+        return await manager.open_login_wizard(platform)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/auto-on-open")
+async def auto_on_open(platform: Platform = "xianyu") -> dict:
+    return manager.trigger_auto_on_open(platform)
+
+
+@router.post("/trigger")
+async def trigger(data: Trigger) -> dict:
+    if data.scope == "grade" and data.grade == "all":
+        raise ValueError("请选择系列")
+    try:
+        return manager.trigger_sync(**data.model_dump())
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/jobs/{job_id}/resume")
+async def resume(job_id: str) -> dict:
+    return manager.resume_job(job_id)
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel(job_id: str) -> dict:
+    return manager.cancel_job(job_id)
+
+
+@router.get("/extension-queue")
+def queue(scope: Literal["all", "watchlist", "grade", "priced", "unpriced", "missing_today"] = "watchlist",
+          grade: Grade = "all", limit: int = Query(30, ge=1, le=1000)) -> list[dict]:
+    return get_extension_queue(scope, grade, limit)

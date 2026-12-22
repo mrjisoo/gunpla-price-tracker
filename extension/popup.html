@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>高达胶价雷达</title>
+<link rel="stylesheet" href="popup.css">
+<script defer src="popup.js"></script>
+</head>
+<body>
+<header>
+  <div><img width="30" height="30" src="icons/icon48.png" alt=""><h1>高达胶价雷达</h1><a id="board" target="_blank" rel="noopener">打开胶价雷达看板 ↗</a></div>
+  <div><span id="health">连接中…</span><span id="fx">当前汇率 — 算</span></div>
+</header>
+<section>
+  <div><h2><i>01</i>当前页面采集</h2><strong id="page">识别中…</strong></div>
+  <input type="search" id="search" placeholder="搜索模型名称、编号或系列" aria-label="搜索模型">
+  <select id="kit" aria-label="绑定模型"><option value="">按页面关键词匹配</option></select>
+  <button class="primary" id="capture" disabled>立即抓取当前页并回传</button>
+  <output id="result"></output>
+</section>
+<section>
+  <h2><i>02</i>引导批量巡检队列</h2>
+  <div>
+    <select id="scope" aria-label="巡检范围">
+      <option value="watchlist">关注清单</option>
+      <option>RG</option><option>MG</option><option>PG</option><option value="all">全部</option>
+    </select>
+    <label><input type="checkbox" id="xianyu" checked>闲鱼</label>
+    <label><input type="checkbox" id="pdd" checked>拼多多</label>
+    <button id="load">加载队列</button>
+  </div>
+  <div><label><input type="checkbox" id="auto">回传成功 8 秒后自动打开下一款</label><span id="count"></span></div>
+  <progress id="progress" value="0" max="1"></progress>
+  <output id="current"></output>
+  <div><button id="next">打开下一款</button><button id="pause">暂停</button><button id="stop">清空队列</button></div>
+  <output id="notice"></output>
+</section>
+<details>
+  <summary>本地服务地址</summary>
+  <div><input id="base" type="url" aria-label="本地服务地址"><button id="save">保存</button></div>
+  <output id="error"></output>
+</details>
+</body>
+</html>
