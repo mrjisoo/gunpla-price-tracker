@@ -84,7 +84,7 @@ def _select(scope: str, grade: str, kit_ids: list[int], platforms: list[str] | N
         by_id = {k["id"]: k for k in kits}
         if not kit_ids:
             raise ValueError("请选择模型")
-        return [by_id[key] for key in dict.fromkeys(kit_ids)]
+        return [by_id[key] for key in dict.fromkeys(kit_ids) if key in by_id]
     return kits
 
 
@@ -149,10 +149,13 @@ class SyncManager:
         if self.scheduler:
             self.scheduler.shutdown(wait=False)
             self.scheduler = None
+        stopping = list(self.active)
         tasks = [a.task for a in self.active.values() if a.task]
         for key in list(self.active):
             self.cancel_job(key)
         await asyncio.gather(*tasks, return_exceptions=True)
+        for key in stopping:
+            update_job(key,status="cancelled",message="服务重启")
 
     def cooldown(self, account=None):
         key = f"_pdd_until_{account}" if account else "_pdd_until"
@@ -479,7 +482,7 @@ class SyncManager:
         batch = str(uuid4())
         for p, source, accounts, kits in plans:
             info = dict(scope=scope, grade=grade, kit_ids=kit_ids or [], platforms=[p],
-                        batch=batch, source=source)
+                        batch=batch, source=source, plan=[k["id"] for k in kits])
             a = Active(mode, source=="edge_playwright", platform=p,
                        accounts=set(accounts) if source=="edge_playwright" else set(), scope=info)
             if start_paused:
@@ -519,6 +522,12 @@ class SyncManager:
                           "waiting_human" if live and all(w["state"] in ("verify","cooling") for w in live) else "running")
         valid = sum(w["valid"] for w in workers)
         filtered = sum(w["filtered"] for w in workers)
+        tick = time.monotonic()
+        elapsed = a.scope.get("elapsed",0)
+        if getattr(a,"last_tick",None) is not None:
+            elapsed += tick-a.last_tick
+        a.last_tick = tick if state=="running" else None
+        a.scope["elapsed"] = elapsed
         info = a.scope | dict(workers=workers, searched=total, quotes=count, valid=valid, filtered=filtered, errors=errors)
         message = f"已搜索 {total} · 原始报价 {count} · 有效报价 {valid} · 过滤数量 {filtered}" + (f" · {errors} 次异常" if errors else "")
         if final=="failed":
@@ -599,14 +608,41 @@ class SyncManager:
                             in_flight = kit
                             w.update(state="running", kit=kit["id"], name=kit["name_zh"])
                             self._report(key, a)
+                            terms = []
+                            rows = []
+                            successful = False
                             try:
-                                if a.uses_edge:
-                                    rows = await edge.collect(
-                                        page, kit[a.platform+"_url"], verify, a.confirms[current_acct], a.cancel
-                                    )
-                                else:
-                                    provider = pdd_ddk if source=="pdd_ddk" else third_party_api
-                                    rows = await provider.fetch_kit_listings(kit, a.platform, settings, client)
+                                options = catalog_service.search_terms(kit,a.platform) if "slug" in kit else [""]
+                                for term in options[:(2 if a.platform=="pdd" else 3)]:
+                                    if terms:
+                                        if a.uses_edge:
+                                            await edge.delay()
+                                        else:
+                                            await asyncio.sleep(1)
+                                        await self.dispatch(a,current_acct)
+                                        if a.cancel.is_set():
+                                            raise asyncio.CancelledError
+                                    terms.append(term)
+                                    w.update(keyword=term, level=len(terms))
+                                    self._report(key,a)
+                                    if a.uses_edge:
+                                        build = catalog_service.build_xianyu_url if a.platform=="xianyu" else catalog_service.build_pdd_url
+                                        url = build(term,kit["id"]) if term else kit[a.platform+"_url"]
+                                        found = await edge.collect(
+                                            page, url, verify, a.confirms[current_acct], a.cancel)
+                                    else:
+                                        query = kit | {"search_keyword_"+a.platform:term}
+                                        if source=="pdd_ddk":
+                                            found = await pdd_ddk.fetch_kit_listings(query,settings,client)
+                                        else:
+                                            found = await third_party_api.fetch_kit_listings(query,a.platform,settings,client)
+                                    rows.extend(found)
+                                    if len(options)==1 or any(not pricing_engine.reject(
+                                        dict(title=r.get("title") or "", condition_tag=r.get("condition_tag") or "",
+                                             price_cny=r.get("price_cny") or 0,platform=a.platform,source_method=source),
+                                        kit,settings) for r in found):
+                                        break
+                                successful = True
                                 if a.uses_edge and a.platform=="pdd":
                                     empty_streak = 0 if rows else empty_streak+1
                                     if empty_streak>=3:
@@ -652,9 +688,13 @@ class SyncManager:
                                 raise asyncio.CancelledError
                             in_flight = None
                             stats = dict(raw=0, valid=0, filtered=0)
+                            checkpoint = (key,kit["id"],json.dumps(terms,ensure_ascii=False))
+                            if successful and not rows:
+                                with transaction() as db:
+                                    db.execute("INSERT INTO sync_checks VALUES (?,?,?)",checkpoint)
                             if rows:
                                 # Commit one result atomically before advancing the platform counter.
-                                stats = pricing_engine.ingest_listings(kit["id"], a.platform, rows, source)["batch_stats"]
+                                stats = pricing_engine.ingest_listings(kit["id"], a.platform, rows, source, checkpoint=checkpoint)["batch_stats"]
                                 if a.uses_edge and current_acct==1 and not w.get("bound"):
                                     with transaction() as db:
                                         db.execute("INSERT OR REPLACE INTO app_settings VALUES ('_edge_profile_ready','true',?)", (now(),))
@@ -717,7 +757,7 @@ class SyncManager:
             async with asyncio.TaskGroup() as group:
                 for n in accounts:
                     group.create_task(worker(n))
-            failed = bool(queue) or any(w["state"] == "failed" for w in a.workers.values())
+            failed = bool(queue) or any(w["errors"] for w in a.workers.values()) or any(w["state"] == "failed" for w in a.workers.values())
             self._report(key, a, "failed" if failed else "completed")
         except asyncio.CancelledError:
             self._report(key, a, "cancelled")
@@ -733,6 +773,21 @@ class SyncManager:
 
     def resume_job(self, job_id, account=None):
         a = self.active.get(job_id)
+        if not a:
+            old = get_job(job_id)
+            scope = old["scope"]
+            if scope.get("plan") and not scope.get("continued") and (
+                old["status"]=="failed" or old["message"]=="服务重启"):
+                with transaction(write=False) as db:
+                    done = {r[0] for r in db.execute("SELECT kit FROM sync_checks WHERE job=?",(job_id,))}
+                remaining = [i for i in scope["plan"] if i not in done]
+                if not remaining:
+                    return update_job(job_id,status="completed",message="全部模型已提交")
+                mode = "auto" if scope["source"]=="third_party_api" else scope["source"]
+                new = self.trigger_sync(mode,scope="kit_ids",kit_ids=remaining,platforms=scope["platforms"])
+                scope["continued"] = new["id"]
+                update_job(job_id,scope_json=json.dumps(scope),message="已续采剩余模型")
+                return new
         if not a or a.cancel.is_set() or get_job(job_id)["finished_at"]:
             raise ValueError("任务已结束")
         if a.mode=="edge_login":

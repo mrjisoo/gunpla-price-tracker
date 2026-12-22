@@ -3,6 +3,8 @@ from typing import Literal
 
 from fastapi import APIRouter
 
+from ..db import find_kit, transaction
+from ..services.settings_service import read_settings
 from ..schemas import Kit
 from ..services import catalog_service as catalog, pricing_engine
 
@@ -65,3 +67,17 @@ def samples(kit_id: int, date: Date | None = None, platform: Platform = "all") -
 def rebuild(kit_id: int) -> dict:
     pricing_engine.reaggregate_kit(kit_id)
     return detail(kit_id)
+
+@router.delete("/{kit_id}/samples/{sample_id}")
+def delete_sample(kit_id: int, sample_id: int) -> dict:
+    with transaction() as db:
+        kit = find_kit(db, kit_id)
+        row = db.execute(
+            "SELECT capture_date FROM raw_listings WHERE kit_id=? AND id=?",
+            (kit_id, sample_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(sample_id)
+        db.execute("DELETE FROM raw_listings WHERE kit_id=? AND id=?", (kit_id, sample_id))
+        pricing_engine.aggregate_day(db, kit, row[0], read_settings(db))
+    return {"deleted": True}

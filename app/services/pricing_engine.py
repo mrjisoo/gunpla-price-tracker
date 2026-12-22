@@ -241,6 +241,34 @@ def title_error(kit: dict, title: str, text: str) -> str:
     return ""
 
 
+def confidence(kit, title):
+    reason = title_error(kit, title, title)
+    if reason:
+        return 0, reason
+    key = match_key(title)
+    grades = GRADES.findall(normalize(title))
+    exact = any(match_key(name) in key for name in (kit["name_zh"],kit["name_en"]) if name)
+    score = 45 if kit["match_tokens"] else 10
+    clues = ["名称规则通过"] if kit["match_tokens"] else ["未配置匹配词"]
+    if grades:
+        score += 20
+        clues.append("等级一致")
+    if exact:
+        score += 25
+        clues.append("完整名称")
+    elif any(len(match_key(t)) >= 3 and match_key(t) in key
+             for g in kit["match_tokens"] for t in ([g] if isinstance(g,str) else g)):
+        score += 15
+        clues.append("别名命中")
+    if len(set(grades)) > 1:
+        score -= 30
+        clues.append("多等级混列")
+    if "万代" in title or "bandai" in key:
+        score += 5
+        clues.append("品牌标注")
+    return score, " · ".join(clues)
+
+
 def reject(row: dict, kit: dict, settings: dict) -> str:
     price = row["price_cny"]
     if price <= 0:
@@ -506,6 +534,7 @@ def ingest_listings(
     source_method: str = "manual",
     capture_date: str | date | None = None,
     skip_title_match: bool = False,
+    checkpoint=None,
 ) -> dict:
     if platform not in PLATFORMS or source_method not in (
         "extension",
@@ -537,6 +566,8 @@ def ingest_listings(
                FROM raw_listings WHERE kit_id=? AND platform=? AND capture_date=? AND batch_id=?""",
             (kit_id, platform, day, batch),
         ).fetchone()
+        if checkpoint:
+            db.execute("INSERT INTO sync_checks VALUES (?,?,?)", checkpoint)
         stats = dict(raw=raw, valid=valid, filtered=raw-valid)
         return results.get(platform, {}) | {"snapshots": results, "matched_kit": kit, "batch_stats": stats}
 
@@ -556,5 +587,5 @@ def reaggregate_kit(kit_id: int) -> None:
 def reaggregate_all() -> None:
     with transaction() as db:
         settings = read_settings(db)
-        for (kit_id,) in db.execute("SELECT DISTINCT kit_id FROM raw_listings").fetchall():
+        for (kit_id,) in db.execute("SELECT DISTINCT kit_id FROM raw_listings JOIN kits ON kits.id=kit_id WHERE edition_type='regular'").fetchall():
             rebuild(db, find_kit(db, kit_id), settings)

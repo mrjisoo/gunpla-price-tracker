@@ -32,7 +32,7 @@ def _normalize(row: dict, default: str) -> dict:
     return RawListingInput.model_validate(data).model_dump() | meta
 
 
-def _table(text: str, default: str) -> list[dict] | None:
+def _table(text: str, default: str, batch=False) -> list[dict] | None:
     if text.startswith(("[", "{")):
         rows = json.loads(text)
         if not isinstance(rows, list):
@@ -44,11 +44,27 @@ def _table(text: str, default: str) -> list[dict] | None:
         if not {"price", "price_cny"}.intersection(reader.fieldnames):
             return None
         rows = reader
-    return [_normalize(row, default) for row in rows]
+    result=[]
+    for i,row in enumerate(rows,1):
+        extra={}
+        if batch and isinstance(row,dict):
+            if "captured_at" in row and not text.startswith("["):
+                row={k:(v[1:] if isinstance(v,str) and v.startswith("'") and v[1:].lstrip().startswith(("=","+","-","@","'")) else v)
+                     for k,v in row.items()}
+            for k in ("name_zh","status","filter_reason"):
+                row.pop(k,None)
+            for k in ("captured_at","source_method"):
+                if k in row:
+                    extra[k]=row.pop(k)
+        try:
+            result.append(_normalize(row,default)|extra)
+        except ValueError as exc:
+            raise ValueError(f"第 {i} 条报价字段或格式不正确") from exc
+    return result
 
 
 def parse_batch_file(content: str, filename: str = "") -> list[dict]:
-    rows = _table(content.lstrip("\ufeff").strip(), "xianyu")
+    rows = _table(content.lstrip("\ufeff").strip(), "xianyu", batch=True)
     if not rows:
         raise ValueError("请提供带价格列的 CSV 或 JSON 数组")
     for i, row in enumerate(rows, 1):

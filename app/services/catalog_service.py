@@ -9,7 +9,7 @@ from urllib.parse import quote
 from ..db import KIT_TOKEN_FIELDS, SEED_PATH, find_kit, now, transaction, unpack_kit
 from ..schemas import Kit
 from .fx_service import rate_for
-from .pricing_engine import GENERIC_STEMS, buy_signal, low_cluster, normalize, rebuild, suan, title_error
+from .pricing_engine import confidence, match_key, GENERIC_STEMS, buy_signal, low_cluster, normalize, rebuild, suan, title_error
 from .settings_service import read_settings
 
 COLUMNS = tuple(k + "_json" if k in KIT_TOKEN_FIELDS else k for k in Kit.model_fields)
@@ -167,7 +167,7 @@ def _shorten_search_term(term: str, grade: str, edition_type: str, platform: str
     return f"{prefix}{grade_prefix} {result_body}".strip()
 
 
-def search_term(kit: dict, platform: str) -> str:
+def _primary_term(kit: dict, platform: str) -> str:
     field = "search_keyword_" + platform
     term = kit[field]
     if _defaults().get(kit["slug"], {}).get(field) != term:
@@ -178,6 +178,95 @@ def search_term(kit: dict, platform: str) -> str:
     if kit["slug"] in names:
         return ("万代 " if platform == "pdd" else "") + kit["grade"] + " " + names[kit["slug"]]
     return _shorten_search_term(term, kit["grade"], kit.get("edition_type", ""), platform)
+
+
+@lru_cache(maxsize=1)
+def _wiki():
+    from pathlib import Path
+    return json.loads(Path(__file__).with_name("search_names.json").read_text(encoding="utf8"))
+
+
+# Keep product line names like AGE-2 and F91. Remove technical identifiers from automatic queries.
+_SERIAL = re.compile(r"(?<![a-z0-9])(?:(?!AGE-|G-3\b)[a-z]{1,7}-[a-z]?\d+[a-z0-9./+-]*|(?:rx|ms|zgmf|gn|rgz|mbf|amx|gat|xxxg|msn|gnt|fa|rgm|gp|xm|zgmf-x)\d+[a-z0-9-]*|x10a)(?![a-z0-9])",re.I)
+
+
+def _compact(body):
+    body = " ".join(_SERIAL.sub(" ",_SCALE_RE.sub(" ",body)).split()).strip(" /+-")
+    if body.startswith("高达") and len(body)>5:
+        body=body[2:]
+    if body.endswith("高达") and len(body)>=5 and body[:-2] not in GENERIC_STEMS and not body.endswith("型高达"):
+        body=body[:-2]
+    return body
+
+
+def search_terms(kit, platform):
+    field = "search_keyword_"+platform
+    seed = _defaults().get(kit["slug"],{})
+    custom = kit[field] != seed.get(field)
+    raw = re.sub(r"^(?:万代|bandai)\s*", "", _primary_term(kit,platform).strip(),flags=re.I)
+    special = re.match(r"^(MGEX|PGU)\s",raw,re.I)
+    grade = special[1].upper() if special else kit["grade"].upper()
+    prefix = grade+" "
+    body = re.sub(r"^"+grade+r"(?![a-z])\s*", "",raw,flags=re.I)
+    wiki = _wiki().get(kit["slug"],{}).get("terms",[])
+    groups = kit["match_tokens"]
+    if groups and isinstance(groups[0],str):
+        groups = [groups]
+    suffix = " ".join(g[0] for g in groups[1:] if g)
+    aliases = sorted((t for t in (groups[0] if groups else []) if len(t)>=2),
+                     key=lambda t:(not bool(_HAS_CJK_RE.search(t)),len(t)))
+    preferred = [] if custom else [_compact(t) for t in wiki[:1]]
+    if preferred and (len(preferred[0])>12 or preferred[0] in ("ν高达","Hi-ν高达","Hi-ν","量子型00","自由高达 2.0")):
+        preferred=[]
+    choices = [*preferred,body if custom else _compact(body),*map(_compact,wiki)]
+    if not custom:
+        choices.extend(_SERIAL.sub("",t).strip() for t in [body,*wiki])
+    if "AGE2双枪型" in wiki:
+        choices = [body,*wiki] if custom else wiki
+    for t in aliases:
+        if not _compact(t):
+            continue
+        if suffix and suffix not in t:
+            t += " "+suffix
+        choices.append(_compact(t))
+    result, seen = [],set()
+    for choice in choices:
+        key = match_key(choice)
+        if not key or re.fullmatch(r"(?:ver\.?)?[\d.]+",key) or key in seen or choice in ("高达","模型","Gundam","扎古","装备","专用"):
+            continue
+        if len(choice)>16 and result:
+            continue
+        if len(key)<2 and result:
+            continue
+        result.append(prefix+choice)
+        seen.add(key)
+    return result or [prefix+body]
+
+
+def search_term(kit, platform):
+    return search_terms(kit,platform)[0]
+
+
+def _install_wiki(db):
+    marker = "_wiki_names_v1"
+    if db.execute("SELECT 1 FROM app_settings WHERE key=?",(marker,)).fetchone():
+        return
+    for slug, entry in _wiki().items():
+        row=db.execute("SELECT * FROM kits WHERE slug=?",(slug,)).fetchone()
+        if not row:
+            continue
+        kit=unpack_kit(row)
+        groups=kit["match_tokens"]
+        if not groups or isinstance(groups[0],str):
+            continue
+        additions=[t for t in entry["terms"] if len(match_key(t))>=2 and t not in groups[0]]
+        groups[0].extend(additions)
+        name=kit["name_zh"]
+        if slug.startswith(("mg-age-1-","mg-age-2-","mg-age-ii-")) and name==_defaults()[slug]["name_zh"]:
+            name="MG "+entry["terms"][0]
+        db.execute("UPDATE kits SET name_zh=?, match_tokens_json=? WHERE id=?",
+                   (name,json.dumps(groups,ensure_ascii=False),kit["id"]))
+    db.execute("INSERT INTO app_settings VALUES (?, 'true',?)",(marker,now()))
 
 
 def build_xianyu_url(keyword: str, kit_id: int) -> str:
@@ -195,9 +284,10 @@ def seed_catalog_if_needed() -> int:
         existing = {row[0] for row in db.execute("SELECT slug FROM kits")}
         added = 0
         for item in entries:
-            if item["slug"] not in existing:
+            if item.get("edition_type","regular")=="regular" and item["slug"] not in existing:
                 _insert_kit(db, Kit.model_validate(item))
                 added += 1
+        _install_wiki(db)
         return added
 
 
@@ -219,7 +309,7 @@ def update_kit(kit_id: int, changes: dict) -> dict:
 
 def delete_kit(kit_id: int) -> bool:
     with transaction() as db:
-        return bool(db.execute("DELETE FROM kits WHERE id=?", (kit_id,)).rowcount)
+        return bool(db.execute("DELETE FROM kits WHERE edition_type='regular' AND id=?", (kit_id,)).rowcount)
 
 
 def match_kit_by_query(query: str) -> dict | None:
@@ -228,7 +318,7 @@ def match_kit_by_query(query: str) -> dict | None:
         return None
     candidates = []
     with transaction(write=False) as db:
-        for row in db.execute("SELECT * FROM kits"):
+        for row in db.execute("SELECT * FROM kits WHERE edition_type='regular'"):
             kit = unpack_kit(row)
             if any(
                 key == normalize(kit[k])
@@ -276,7 +366,7 @@ def list_kits(
             unpack_kit(r)
             for r in db.execute(
                 """
-            SELECT * FROM kits WHERE (? IS NULL OR id=?) AND (?='all' OR grade=?)
+            SELECT * FROM kits WHERE edition_type='regular' AND (? IS NULL OR id=?) AND (?='all' OR grade=?)
             AND (?='all' OR edition_type=?) AND (?=0 OR is_watchlist=1)
         """,
                 (kit_id, kit_id, grade, grade, edition_type, edition_type, watchlist_only),
@@ -286,7 +376,7 @@ def list_kits(
             """
             WITH recent AS (
                 SELECT *, row_number() OVER (PARTITION BY kit_id,platform ORDER BY snapshot_date DESC) AS rn
-                FROM daily_price_snapshots WHERE (? IS NULL OR kit_id=?) AND snapshot_date<=?
+                FROM daily_price_snapshots WHERE kit_id IN (SELECT id FROM kits WHERE edition_type='regular') AND (? IS NULL OR kit_id=?) AND snapshot_date<=?
             ) SELECT * FROM recent WHERE rn=1 OR (platform=? AND snapshot_date>=?)
         """,
             (kit_id, kit_id, week[-1], platform, week[0]),
@@ -302,7 +392,7 @@ def list_kits(
             WITH latest_day AS (
                 SELECT kit_id, platform, max(snapshot_date) AS snap_day
                 FROM daily_price_snapshots
-                WHERE (? IS NULL OR kit_id=?) AND platform IN ('xianyu','pdd') AND valid_count > 0
+                WHERE kit_id IN (SELECT id FROM kits WHERE edition_type='regular') AND (? IS NULL OR kit_id=?) AND platform IN ('xianyu','pdd') AND valid_count > 0
                 GROUP BY kit_id, platform
             )
             SELECT r.kit_id, r.platform, r.price_cny, r.title, r.item_url, r.in_low_cluster
@@ -326,7 +416,8 @@ def list_kits(
                 )
     results = []
     for kit in kits:
-        if q and not any(
+        if q and not any(match_key(q) in match_key(kit["grade"]+t)
+                             for t in _wiki().get(kit["slug"],{}).get("terms",[])) and not any(
             normalize(q) in normalize(kit[key])
             for key in ("name_zh", "name_en", "code", "series", "slug", "search_keyword_xianyu")
         ):
@@ -434,6 +525,7 @@ def get_kit_samples(kit_id: int, capture_date: str | None = None, platform: str 
             (kit_id, day, platform, platform),
         ):
             item = dict(row)
+            item["confidence"], item["evidence"] = confidence(kit, item["title"])
             item["suan"] = suan(item["price_cny"], kit["msrp_jpy"])
             item["in_low_cluster"] = bool(item["in_low_cluster"])
             (valid if row["status"] == "valid" else filtered).append(item)

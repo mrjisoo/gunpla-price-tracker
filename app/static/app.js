@@ -8,7 +8,7 @@ const fixed = n => n == null ? '—' : Number(n).toFixed(2)
 const money = n => '¥' + Number(n).toLocaleString('zh-CN',{maximumFractionDigits:2})
 const time = s => h(s?.replace('T',' ').slice(0,19))
 const platform = {xianyu:'闲鱼',pdd:'拼多多'}
-const editions = {regular:'通贩',pb_limited:'PB网限',gundam_base:'基地限定',event_limited:'展会/特别限定'}
+const editions = {regular:'通贩'}
 const metrics = {mainstream:'主流价',low_cluster:'低位均价',min:'最低价'}
 const grades = {RG:'RG',MG:'MG',PG:'PG'}
 const icons = {
@@ -65,7 +65,7 @@ async function api(url,method='GET',data) {
   return result
 }
 const post = (url,data)=>api(url,'POST',data)
-const query = {grade:'all',edition_type:'all',platform:'all',metric:'mainstream',sort:'suan_asc',q:'',
+const query = {grade:'all',edition_type:'regular',platform:'all',metric:'mainstream',sort:'suan_asc',q:'',
   buy_only:false,watchlist_only:false,priced_only:false}
 let overview, kits=[], page=1, revision=0, searchTimer
 const pageSize=50
@@ -77,7 +77,7 @@ function summary() {
   $('#rate').innerHTML=`<i></i>${source}汇率 &nbsp; 100 JPY = <strong>¥${rate}</strong>`
   $('#rate').title=time(fx.fetched_at)
   $('#cards').innerHTML=[
-    ['收录模型',o.total_kits,'box','blue','all'],
+    ['通贩模型',o.total_kits,'box','blue','all'],
     ['已有报价',o.priced_kits,'bars','cyan','priced'],
     ['当前好价',o.buy_now_count,'tag','green','deals'],
     ['我的关注',o.watchlist_count,'star','gold','watched']
@@ -94,10 +94,10 @@ function syncCards() {
 }
 function controls() {
   syncCards()
-  $('#filterBtn').classList.toggle('active',query.edition_type!=='all'||query.platform!=='all'||query.buy_only||query.watchlist_only||query.priced_only)
+  $('#filterBtn').classList.toggle('active',query.platform!=='all'||query.buy_only||query.watchlist_only||query.priced_only)
   $('#grades').innerHTML=Object.entries({all:'全部',...grades}).map(([g,label])=>
     `<button data-a="grade" data-v="${g}" class="${query.grade===g?'active':''}">${label}<small>${g==='all'?overview.total_kits:overview.grade_counts[g]}</small></button>`).join('')
-  $('#filters').innerHTML=select('edition_type',{all:'全部版本',...editions},query.edition_type,'版本')+
+  $('#filters').innerHTML=
     segment('platform',{all:'双平台最优',xianyu:'仅看闲鱼',pdd:'仅看拼多多'},query.platform)+
     segment('metric',metrics,query.metric)+'<div class="grow"></div>'+
 
@@ -175,6 +175,12 @@ function tile(k){
     ${xianyuSummary(k)}
     <div class="tile-quote">${headline(k)}${btn('detail','详情 ›',k.id,'flat')}</div></div></div>`
 }
+document.addEventListener('load',e=>{
+  const img=e.target
+  if(img.matches?.('.artwork .art img')){
+    img.parentElement.style.setProperty('--cover-image','url('+JSON.stringify(img.currentSrc)+')')
+  }
+},true)
 document.addEventListener('error',e=>{
   if(e.target.matches?.('.art img'))e.target.parentElement.outerHTML='<span class="no-cover">封绘加载失败</span>'
 },true)
@@ -221,7 +227,7 @@ $('#search').oninput=e=>{
   searchTimer=setTimeout(()=>list().catch(fail),220)
 }
 $('#sort').onchange=e=>{query.sort=e.target.value;list().catch(fail)}
-$('#filters').onchange=e=>{query.edition_type=e.target.value;list().catch(fail)}
+
 
 
 function show(title,body,el=modal) {
@@ -337,17 +343,29 @@ async function audit() {
   samples=data
   renderAudit()
 }
+function sampleTitle(row,expanded=false) {
+  const chars=Array.from((row.title||'查看原商品').replace(/\s+/gu,' ').trim())
+  const preview=chars.length>24?[...chars.slice(0,23),'…']:chars
+  const shown=expanded?chars:preview
+  const lines=[]
+  for(let i=0;i<shown.length;i+=12)lines.push(shown.slice(i,i+12).join(''))
+  return link(row.item_url,lines.join('\n'))
+}
 function renderAudit() {
   const {available_dates:dates,capture_date,valid,filtered}=samples
   $('#audit').innerHTML=`<div class="row">${select('date',dates.length?Object.fromEntries(dates.map(d=>[d,d])):{'':'暂无日期'},capture_date,'日期')}
     ${select('source',{all:'全部',...platform},view.source,'样本平台')}${btn('rebuild','重新聚合')}
     ${segment('tab',{valid:`有效样本 (${valid.length})`,filtered:`已过滤噪音 (${filtered.length})`},view.tab)}</div>`+
-    table(['平台 / 来源','商品 / 卖家','价格 / 几算','核验结果','采集时间'],samples[view.tab].map(r=>`<tr>
-      <td>${h(platform[r.platform])}<small>${h(r.source_method)}</small></td>
-      <td>${link(r.item_url,r.title||'查看原商品')}<small>${h(r.seller_name)}</small></td>
-      <td>${money(r.price_cny)}<small>${fixed(r.suan)} 算</small></td>
-      <td>${r.status!=='valid'?`<span class="red">${h(r.filter_reason)}</span>`:r.in_low_cluster?tag('计入低位均价','green'):'有效'}${/^https?:\/\//i.test(r.item_url)&&URL.canParse(r.item_url)?` <a class="plink" href="${h(r.item_url)}" target="_blank" rel="noopener noreferrer">去购买 ↗</a>`:''}</td>
-      <td>${time(r.captured_at)}</td></tr>`))
+    table(['价格 / 几算','商品 / 卖家','核验结果','来源 / 时间','操作'],samples[view.tab].map(r=>`<tr>
+      <td><b>${money(r.price_cny)}</b><small>${fixed(r.suan)} 算</small></td>
+      <td><div class="sample-title" title="${h(r.title)}">${sampleTitle(r)}</div>
+        <small class="sample-seller">${h(r.seller_name)}</small>
+        ${Array.from(r.title||"").length>24?btn('expandSample','展开标题',r.id,'flat expand-title'):''}</td>
+      <td>${r.status!=='valid'?`<span class="red">${h(r.filter_reason)}</span>`:r.in_low_cluster?tag('计入低位均价','green'):'有效'}
+        ${r.confidence==null?'':`<small title="${h(r.evidence)}">匹配置信度 ${Number(r.confidence)} / 100</small>`}</td>
+      <td title="${h(r.source_method)}">${h(platform[r.platform])} · ${h(({edge_playwright:'浏览器',manual:'手动',extension:'扩展',pdd_ddk:'多多进宝',third_party_api:'API'})[r.source_method]||r.source_method)}
+        <small>${time(r.captured_at)}</small></td>
+      <td>${btn('removeSample','删除',r.id,'flat red')}</td></tr>`))
 }
 drawer.onchange=e=>{
   if(!e.target.closest('#audit'))return
@@ -392,7 +410,7 @@ function edit(k={}) {
   show(k.id?'编辑模型':'新增模型',`<form id="kit" data-id="${k.id||''}" class="grid">
     ${field('name_zh','中文名',k.name_zh,'text','required')}${field('name_en','英文名',k.name_en)}
     ${field('slug','唯一标识 slug',k.slug,'text','required')}${field('code','编号',k.code,'text','required')}
-    ${choice('grade','比例',grades,k.grade)}${choice('edition_type','版本',editions,k.edition_type)}
+    ${choice('grade','比例',grades,k.grade)}
     ${field('sub_line','子系列',k.sub_line??'Standard')}${field('series','作品系列',k.series)}
     ${number('msrp_jpy','税前日元发售价',k.msrp_jpy,'required min="1"')}${field('msrp_note','发售价备注',k.msrp_note)}
     ${number('release_year','发售年份',k.release_year,'step="1"')}${number('target_suan','目标算',k.target_suan)}
@@ -403,6 +421,18 @@ function edit(k={}) {
     ${field('exclude_tokens','排除词，逗号分隔',k.exclude_tokens?.join(', '))}${field('notes','个人备注',k.notes)}
     ${check('is_watchlist','加入关注清单',k.is_watchlist)}
     <div class="row">${submit('保存模型')}${k.id?btn('delete','删除模型',k.id,'red'):''}</div></form>`)
+}
+function quoteTransfer(){
+  return `<article><h3>报价导入与导出</h3>
+    <form id="exportQuotes" class="row">
+      ${select('scope',{valid:'仅有效报价',all:'全部样本（含已过滤）'},'valid','报价范围')}
+      ${select('platform',{all:'全部平台',...platform},'all','导出平台')}
+      ${select('format',{csv:'CSV 表格',json:'JSON 文件'},'csv','导出格式')}
+      ${submit('导出报价')}</form>
+    <form id="upload" class="row space"><input aria-label="报价文件" style="max-width:100%" type="file" name="file" accept=".csv,.json" required>
+      ${submit('导入报价')}${btn('csv','下载 CSV 模板')}</form>
+    <small>导出通贩模型的历史报价。导入 CSV 或 JSON 时跳过重复记录，按当前规则重新核验。</small>
+    <p role="status" id="transferResult"></p></article>`
 }
 async function settings(focus) {
   const s=await api('/api/settings')
@@ -434,6 +464,7 @@ async function settings(focus) {
   ${btn('guide','采集插件指南')}${btn('algo','定价规则')}${btn('refresh','刷新汇率')}</div></article><article><h3>手动汇率覆盖</h3><form id="fx" class="row">
     ${number('suan_rate','每 100 JPY 折合人民币 (算)',s.manual_fx_rate?Number((s.manual_fx_rate*100).toFixed(5)):'','required min=".001" step="any"')}
     ${submit('应用覆盖')}${btn('clearFx','清除覆盖')}</form></article>
+  ${quoteTransfer()}
   <form id="settings"><article class="grid">
     ${field('schedule_time','每日更新时间',s.schedule_time,'time','required')}
     ${choice('default_metric','默认指标',metrics,s.default_metric)}
@@ -488,8 +519,7 @@ async function sync() {
     ${bothBusy?btn('close','返回总控','', 'primary'):submit('开始自动抓价')}
     ${!accounts.xianyu.busy?btn('login','登录闲鱼','xianyu'):''}${!accounts.pdd.busy?btn('login','登录拼多多','pdd'):''}</form></article>
     <article class="row">${btn('trigger','刷新实时汇率','fx_only')}${btn('trigger','执行每日定时流程','daily_all')}</article>
-    <article><h3>批量上传 CSV / JSON</h3>
-    <form id="upload" class="row"><input type="file" name="file" accept=".csv,.json" required>${submit('上传报价')}${btn('csv','下载 CSV 模板')}</form></article>
+    ${quoteTransfer()}
     <article><h3>最近同步任务</h3><div id="history"></div></article>`)
   return poll()
 }
@@ -498,7 +528,7 @@ const jobNames={auto:'自动抓价',edge_login:'账号登录绑定',fx_only:'刷
 const active=j=>['pending','running','waiting_human','paused'].includes(j.status)
 const waiting=j=>j.status==='waiting_human'
 const jobActions=j=>{
-  if(!active(j))return ''
+  if(!active(j))return j.scope.plan&&!j.scope.continued&&(j.message==='服务重启'||j.status==='failed')?btn('resume','从断点续采',j.id,'primary'):''
   let controls=''
   if(j.status==='paused'){
     const left=Math.ceil((j.scope.until||0)-Date.now()/1000)
@@ -513,12 +543,26 @@ const jobLabel=j=>{
   const p=platform[j.current_platform||j.scope.platform||j.scope.platforms?.[0]]
   return h(p?(p+(j.job_type==='edge_login'?' · 登录账号 '+j.scope.account:'采集')):jobNames[j.job_type]||j.job_type)+' · '+h(statusNames[j.status])
 }
+function pace(j) {
+  const elapsed=j.scope.elapsed??(((j.finished_at?Date.parse(j.finished_at):Date.now())-Date.parse(j.started_at))/1000)
+  const rate=elapsed>0?j.processed_items*60/elapsed:0
+  return {rate,eta:j.status==='running'&&rate?(j.total_items-j.processed_items)/rate:null}
+}
+function forecast(jobs) {
+  const speeds=jobs.map(pace)
+  const rate=speeds.reduce((sum,x)=>sum+x.rate,0)
+  const eta=speeds.some(x=>x.eta==null)?null:Math.ceil(Math.max(...speeds.map(x=>x.eta)))
+  const speed=rate>0?rate.toFixed(1)+' 款/分钟':'待估算'
+  if(jobs.length===1&&!active(jobs[0]))return '平均速度 '+speed
+  const remaining=jobs.some(j=>j.status==='paused')?'暂停中':jobs.some(waiting)?'等待验证':eta==null?'待估算':eta>=60?Math.floor(eta/60)+' 小时 '+eta%60+' 分钟':eta+' 分钟'
+  return `平均速度 ${speed} · 预计剩余 ${remaining}`
+}
 const workerRows=j=>(j.scope.workers||[]).map(w=>{
   const left=Math.ceil((w.until||0)-Date.now()/1000)
   const state={cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
   const label=j.scope.source==='edge_playwright'?'账号 '+w.account:'API'
   return `<div class="row worker"><b>${label}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes} · 有效报价 ${w.valid??"—"} · 过滤数量 ${w.filtered??"—"}</small>
-    <span class="grow">${h(w.state==='failed'||w.state==='rotated'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}</span>
+    <span class="grow">${h(w.state==='failed'||w.state==='rotated'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}${w.kit&&w.keyword?' · 第 '+Number(w.level)+' 轮 · '+h(w.keyword):''}</span>
     ${w.state==='cooling'&&left<=0&&active(j)&&j.status!=='paused'?btn('verified','继续账号 '+w.account,j.id+':'+w.account,'primary'):''}
     ${w.state==='verify'&&active(j)?btn('verified','账号 '+w.account+' 已完成验证',j.id+':'+w.account,'primary'):''}</div>`
 }).join('')
@@ -533,21 +577,21 @@ async function poll() {
     const current=jobs.filter(active)
     const collecting=current.filter(j=>j.scope.workers)
     const sum=fn=>collecting.reduce((n,j)=>n+Number(fn(j)||0),0)
-    const allPaused=collecting.every(j=>j.status==='paused')
+
     const latest=jobs.find(j=>!active(j)&&j.scope.valid!=null)
     const summary=collecting.length?[
       sum(j=>j.processed_items)+' / '+sum(j=>j.total_items),sum(j=>j.scope.quotes),
       sum(j=>j.scope.valid),sum(j=>j.scope.filtered)
     ]:latest?[progress(latest),latest.scope.quotes,latest.scope.valid,latest.scope.filtered]:null
     const totals=summary?`<div class="row totals"><b>${collecting.length?'采集总控':'最近一次 · '+jobLabel(latest)}</b>
-      <small>${collecting.length?(allPaused?'已暂停':'按平台统计'):time(latest.finished_at)}</small>
+      <strong>${collecting.length?forecast(collecting):forecast([latest])+' · '+time(latest.finished_at)}</strong>
       <div class="sync-stats">${['已搜索','原始报价','有效报价','过滤数量'].map((label,i)=>
         `<div><small>${label}</small><strong>${summary[i]}</strong></div>`).join('')}</div></div>`:''
     $('#jobs').innerHTML=totals+current.map(j=>`<article class="job ${waiting(j)?'wait':''}">
       <div class="row"><b>${jobLabel(j)}</b><progress value="${Number(j.processed_items)}" max="${Number(j.total_items)||1}"></progress>
-      ${progress(j)}<span class="grow">${h(j.message)}</span>${jobActions(j)}</div>${workerRows(j)}</article>`).join('')
+      ${progress(j)}${j.scope.workers?`<small>${forecast([j])}</small>`:''}<span class="grow">${h(j.message)}</span>${jobActions(j)}</div>${workerRows(j)}</article>`).join('')
     if($('#history'))$('#history').innerHTML=table(['任务 / 状态','进度','消息','开始 / 结束','操作'],jobs.map(j=>`<tr>
-      <td>${jobLabel(j)}</td><td>${progress(j)}<small>${h(j.current_kit_name)} ${h(platform[j.current_platform])}</small></td><td>${h(j.message?.replaceAll('Edge','Chrome'))}</td><td>${time(j.started_at)}<small>${time(j.finished_at)}</small></td><td>${jobActions(j)}${active(j)?workerRows(j):''}</td></tr>`))
+      <td>${jobLabel(j)}</td><td>${progress(j)}<small>${h(j.current_kit_name)} ${h(platform[j.current_platform])}</small></td><td>${j.scope.workers?`<strong>${forecast([j])}</strong><br>`:''}${h(j.message?.replaceAll('Edge','Chrome'))}</td><td>${time(j.started_at)}<small>${time(j.finished_at)}</small></td><td>${jobActions(j)}${active(j)?workerRows(j):''}</td></tr>`))
     const done=jobs.filter(j=>!active(j)&&lastJobs.some(old=>old.id===j.id&&active(old)))
     lastJobs=jobs
     const advanced=current.some(j=>j.processed_items>(lastProcessed.get(j.id)??0))
@@ -709,6 +753,23 @@ async function action(a,v,b) {
     case 'days':view.days=v;return trend()
     case 'unit':case 'measure':view[a]=v;return draw()
     case 'tab':view.tab=v;return renderAudit()
+    case 'expandSample':{
+      const button=$('#audit button[data-a="expandSample"][data-v="'+Number(v)+'"]')
+      const title=button.parentElement.querySelector('.sample-title')
+      const expanded=title.classList.toggle('expanded')
+      title.innerHTML=sampleTitle(samples[view.tab].find(row=>row.id===Number(v)),expanded)
+      button.textContent=expanded?'收起标题':'展开标题'
+      button.setAttribute('aria-expanded',String(expanded))
+      return
+    }
+    case 'removeSample':{
+      const sample=samples[view.tab].find(r=>r.id===Number(v))
+      if(!sample||!confirm(`删除这条报价样本？\n${platform[sample.platform]} · ${money(sample.price_cny)} · ${(sample.title||'').slice(0,48)}\n删除后将重新计算当天报价，无法撤销。`))return
+      await api(`/api/kits/${kit.id}/samples/${sample.id}`,'DELETE')
+      if(samples.valid.length+samples.filtered.length===1)view.date=''
+      await reloadData()
+      return toast('样本已删除，报价已重算')
+    }
     case 'rebuild':await post(`/api/kits/${kit.id}/reaggregate`);await reloadData();return toast('已重新聚合')
     case 'sync':return sync()
     case 'csv':return download()
@@ -755,11 +816,24 @@ async function save(form,button) {
       const scope=grades[data.scope]?{scope:'grade',grade:data.scope}:{scope:data.scope}
       return auto(scope,platforms)
     }
+    case 'exportQuotes':{
+      const res=await fetch('/api/ingest/export?'+new URLSearchParams(raw))
+      if(!res.ok)throw Error((await res.json()).detail||'导出失败')
+      const a=document.createElement('a')
+      a.href=URL.createObjectURL(await res.blob())
+      a.download=res.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1]||'报价.'+data.format
+      a.click()
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+      form.closest('article').querySelector('[role=status]').textContent='已导出 '+res.headers.get('X-Quote-Count')+' 条报价'
+      return
+    }
     case 'upload':{
       const result=await post('/api/ingest/batch',raw)
       form.reset()
       await refresh()
-      return toast(`已导入 ${result.imported} 条报价`)
+      const message=`导入 ${result.imported} 条，跳过重复 ${result.skipped} 条，更新 ${result.models} 款模型`
+      form.closest('article').querySelector('[role=status]').textContent=message
+      return toast(message)
     }
     case 'fx':
       await post('/api/fx/override',data)

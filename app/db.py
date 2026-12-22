@@ -30,7 +30,7 @@ def unpack_kit(row: sqlite3.Row) -> dict:
 
 
 def find_kit(db: sqlite3.Connection, kit_id: int) -> dict:
-    row = db.execute("SELECT * FROM kits WHERE id=?", (kit_id,)).fetchone()
+    row = db.execute("SELECT * FROM kits WHERE edition_type='regular' AND id=?", (kit_id,)).fetchone()
     if row is None:
         raise KeyError(kit_id)
     return unpack_kit(row)
@@ -57,6 +57,8 @@ def transaction(
 
 def init_db(path: str | Path | None = None) -> None:
     with closing(connect(path)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS sync_checks(
+            job TEXT, kit INTEGER, terms TEXT, PRIMARY KEY(job,kit))""")
         if db.execute("PRAGMA user_version").fetchone()[0] < 1:
             db.executescript(SCHEMA)
         if db.execute("PRAGMA user_version").fetchone()[0] < 2:

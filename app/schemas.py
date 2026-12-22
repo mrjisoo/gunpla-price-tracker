@@ -19,7 +19,7 @@ class Kit(Model):
     code: str
     grade: Literal["RG", "MG", "PG"]
     sub_line: str = "Standard"
-    edition_type: Literal["regular", "pb_limited", "gundam_base", "event_limited"] = "regular"
+    edition_type: Literal["regular"] = "regular"
     name_zh: str
     name_en: str = ""
     series: str = ""

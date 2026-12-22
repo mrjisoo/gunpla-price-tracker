@@ -560,7 +560,9 @@ nav button{padding:6px}
 .artwork:hover{background:var(--inset)}
 .art{display:flex;justify-content:center;align-items:center;width:100%;height:100%;overflow:hidden}
 .art img{width:100%;height:100%;object-fit:contain;transition:transform .25s}
-.artwork:hover img{transform:scale(1.035)}
+.artwork .art{position:relative;isolation:isolate}
+.artwork .art::before{content:"";position:absolute;inset:-18px;z-index:-1;background:var(--cover-image,none) center/cover no-repeat;filter:blur(3px) brightness(.76) saturate(.88);pointer-events:none}
+.artwork .art img{position:relative;object-fit:contain;object-position:center;width:100%}
 .art.side img{object-fit:cover;object-position:left center;width:52%}
 .art.top img{object-fit:cover;object-position:center top}
 .photo-label{position:absolute;bottom:7px;left:8px;color:white;background:#0b1426a8;font-size:10px;padding:2px 6px;border-radius:5px}
@@ -613,3 +615,31 @@ header nav .icon{stroke-width:1.7}
 .sync-stats strong{display:block;margin-top:4px;font-size:20px}
 .sync-stats div:nth-child(3) strong{color:var(--green,#15966d)}
 @media(max-width:600px){.sync-stats{grid-template-columns:repeat(2,1fr)}}
+#audit{container-type:inline-size}
+#audit .scroll table{table-layout:fixed;min-width:0;width:100%}
+#audit th:first-child{width:16%}
+#audit th:nth-child(3){width:22%}
+#audit th:nth-child(4){width:20%}
+#audit th:last-child{width:66px}
+#audit :is(td,th){white-space:normal;padding:12px 8px;overflow-wrap:anywhere}
+#audit .sample-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.5}
+#audit .sample-title.expanded{display:block}
+#audit .sample-title,#audit .sample-title a{white-space:pre-line;overflow-wrap:anywhere;word-break:break-all}
+#audit td:first-child b{white-space:nowrap;font-variant-numeric:tabular-nums}
+#audit .sample-title{max-width:100%}
+#audit .sample-seller{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#audit .expand-title{font-size:12px;padding:3px 0}
+#audit td:last-child button{padding:6px 8px;color:var(--red,#db3636)}
+@container (max-width:680px){
+ #audit thead{display:none}
+ #audit :is(table,tbody){display:block}
+ #audit tr{display:grid;grid-template-columns:30% minmax(0,1fr);gap:6px 12px;padding:14px 0;border-bottom:1px solid var(--line)}
+ #audit td{padding:0;border:0;min-width:0}
+ #audit td:first-child{grid-column:1;grid-row:1}
+ #audit td:nth-child(2){grid-column:2;grid-row:1}
+ #audit td:nth-child(3){grid-column:1/-1}
+ #audit td:last-child{text-align:right;grid-column:1}
+ #audit td:nth-child(4){grid-column:2;grid-row:3;font-size:12px}
+ #audit td:nth-child(4) small{display:inline;margin-left:6px}
+ #audit td:last-child{grid-row:3;align-self:center;text-align:left}
+}
