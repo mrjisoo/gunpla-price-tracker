@@ -8,6 +8,7 @@ from urllib.parse import unquote, urlsplit
 from playwright.async_api import Error, Page, TimeoutError as PlaywrightTimeoutError, async_playwright
 
 from ..db import ROOT
+from . import goofish_monitor as goofish
 
 BUSY = re.compile(r"(?:当前|系统|业务|服务|网络)(?:太|较|异常|正)?繁忙|请求过于频繁|操作太频繁|访问过于频繁|请稍后再试")
 class PlatformBusy(Exception):
@@ -98,6 +99,8 @@ async def open_login_session(
     platform: str = "xianyu",
     account: int = 1,
 ) -> None:
+    if goofish.is_headless():
+        raise RuntimeError("无头模式下无法打开扫码登录窗口，请在设置页使用「导入登录态 JSON」")
     async with browser(platform, account) as page:
         context = page.context
         closed = asyncio.Event()
@@ -128,6 +131,12 @@ async def open_login_session(
             if not closed.is_set():
                 raise
         await wait_for_human(done_event, cancel_event, closed)
+        if done_event.is_set() and not cancel_event.is_set() and not closed.is_set():
+            targets = ("xianyu", "pdd") if platform == "both" else (platform,)
+            for target in targets:
+                await goofish.capture_and_save_context_state(
+                    context, ROOT, target, account, require_auth=False
+                )
 
 
 def _platform(url: str) -> str | None:
@@ -143,8 +152,21 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
                   resume_event: asyncio.Event, cancel_event: asyncio.Event) -> list[dict]:
     if cancel_event.is_set():
         raise asyncio.CancelledError
+    expected = _platform(url)
+    if expected == "xianyu" and isinstance(page, Page):
+        account = getattr(page, "_tracker_account", 1)
+        return await goofish.collect_xianyu(
+            page,
+            url,
+            on_waiting_human,
+            resume_event,
+            cancel_event,
+            root=ROOT,
+            account=account,
+            fallback_cards_js=CARDS,
+        )
     closed = getattr(page, "_tracker_closed", None)
-    if closed is None:
+    if not isinstance(closed, asyncio.Event):
         closed = asyncio.Event()
         page._tracker_closed = closed
         if callable(getattr(page, "on", None)):
@@ -152,7 +174,6 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
         ctx = getattr(page, "context", None)
         if callable(getattr(ctx, "on", None)):
             ctx.on("close", lambda *_: closed.set())
-    expected = _platform(url)
     try:
         response = await page.goto(url, wait_until="domcontentloaded", timeout=20000)
         if expected=="pdd" and getattr(response, "status", None) in (429,503):
@@ -218,13 +239,35 @@ async def browser(platform: str = "xianyu", account: int = 1) -> AsyncIterator[P
     if platform not in ("xianyu", "pdd") or account not in (1, 2):
         raise ValueError("平台或账号无效")
     folder = "edge_profile" if (platform, account) == ("xianyu", 1) else f"profiles/{platform}-{account}"
+    snapshot = goofish.load_login_state(ROOT, platform, account)
+    context_overrides = goofish.build_context_overrides(snapshot) if platform == "xianyu" else {}
+    channel = goofish.resolve_browser_channel()
+    launch_kwargs: dict = {
+        "headless": goofish.is_headless(),
+        "args": goofish.build_chromium_launch_args(),
+        **context_overrides,
+    }
+    if channel is not None:
+        launch_kwargs["channel"] = channel
     async with async_playwright() as playwright:
         context = await playwright.chromium.launch_persistent_context(
-            str(ROOT / "data" / folder), channel="chrome", headless=False
+            str(ROOT / "data" / folder), **launch_kwargs
         )
         try:
-            yield context.pages[0] if context.pages else await context.new_page()
+            if platform == "xianyu":
+                await context.add_init_script(goofish.ANTI_DETECT_INIT_SCRIPT)
+            await goofish.restore_context_state(context, ROOT, platform, account)
+            page = context.pages[0] if context.pages else await context.new_page()
+            page._tracker_platform = platform
+            page._tracker_account = account
+            yield page
         finally:
+            try:
+                await goofish.capture_and_save_context_state(
+                    context, ROOT, platform, account, require_auth=True
+                )
+            except Exception:
+                pass
             try:
                 await context.close()
             except Exception:

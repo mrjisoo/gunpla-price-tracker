@@ -10,7 +10,7 @@ from uuid import uuid4
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from ..collectors import edge_playwright as edge, pdd_ddk, third_party_api
+from ..collectors import edge_playwright as edge, goofish_monitor as goofish, pdd_ddk, third_party_api
 from ..db import now, transaction
 from . import catalog_service, fx_service, pricing_engine, settings_service
 
@@ -184,7 +184,31 @@ class SyncManager:
             flags = dict(db.execute("SELECT key,value_json FROM app_settings WHERE key GLOB '_acct_*'"))
         return {p: dict(second=flags.get(f"_acct_{p}_second") == "true",
                         ready=flags.get(f"_acct_{p}_ready") == "true",
-                        busy=self.busy(p)) for p in pricing_engine.PLATFORMS}
+                        busy=self.busy(p),
+                        states={n: goofish.login_state_summary(edge.ROOT, p, n) for n in (1, 2)})
+                for p in pricing_engine.PLATFORMS}
+
+    def import_login_state(self, platform: str, account: int, content: str) -> dict:
+        if platform not in pricing_engine.PLATFORMS or account not in (1, 2):
+            raise ValueError("平台或账号无效")
+        self._check_accounts(platform, [account])
+        snapshot = goofish.parse_login_state_payload(content, platform)
+        summary = goofish.save_login_state_dict(edge.ROOT, platform, account, snapshot)
+        with transaction() as db:
+            flag = f"_acct_{platform}_ready" if account == 2 else f"_acct_{platform}_main"
+            db.execute("INSERT OR REPLACE INTO app_settings VALUES (?,'true',?)", (flag, now()))
+            if account == 1:
+                db.execute("INSERT OR REPLACE INTO app_settings VALUES ('_edge_profile_ready','true',?)", (now(),))
+        return summary
+
+    def delete_login_state(self, platform: str, account: int) -> dict:
+        if platform not in pricing_engine.PLATFORMS or account not in (1, 2):
+            raise ValueError("平台或账号无效")
+        self._check_accounts(platform, [account])
+        path = goofish.state_file_path(edge.ROOT, platform, account)
+        if path.is_file():
+            path.unlink()
+        return goofish.login_state_summary(edge.ROOT, platform, account)
 
     def configure(self, platform, second):
         if second and not self.accounts()[platform]["ready"]:

@@ -1,6 +1,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import Field
 
 from ..schemas import Model, Platform
 from ..services.sync_service import get_extension_queue, list_jobs, manager
@@ -54,6 +55,32 @@ async def resume(job_id: str, account: int | None = Query(None, ge=1, le=2)) -> 
 @router.post("/jobs/{job_id}/pause")
 async def pause(job_id: str) -> dict:
     return manager.pause_job(job_id)
+
+
+class LoginStatePayload(Model):
+    platform: Platform = "xianyu"
+    account: int = Field(1, ge=1, le=2)
+    content: str = Field(min_length=2)
+
+
+@router.post("/login-state")
+async def import_login_state(data: LoginStatePayload) -> dict:
+    try:
+        return manager.import_login_state(data.platform, data.account, data.content)
+    except ValueError as exc:
+        msg = str(exc)
+        status = 409 if "正在使用中" in msg else 422
+        raise HTTPException(status, msg) from exc
+
+
+@router.delete("/login-state")
+async def delete_login_state(
+    platform: Platform = "xianyu", account: int = Query(1, ge=1, le=2)
+) -> dict:
+    try:
+        return manager.delete_login_state(platform, account)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/accounts")

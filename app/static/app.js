@@ -395,12 +395,21 @@ function edit(k={}) {
 async function settings(focus) {
   const s=await api('/api/settings')
   const accounts=await api('/api/sync/accounts')
+  const stateText=(st)=>st?.exists?`已存 ${st.cookie_count} 条 Cookie（含 ${st.session_cookie_count} 条会话）`:'未存快照'
   show('设置',`<article><h3>采集与数据源</h3><div class="row">
   <div class="account-panel">${Object.entries(platform).map(([p,label])=>`
     <div class="row"><b>${label}</b>${btn('login','登录账号 1',p)}
     ${btn('login',accounts[p].ready?'重新登录账号 2':'添加账号 2',p+':2')}
-    <span class="grow"></span>${accounts[p].ready?btn('dual',accounts[p].second?'双账号已启用':'启用双账号',p+':'+Number(!accounts[p].second),accounts[p].second?'active':''):'<small>单账号</small>'}</div>`).join('')}
-    <p>已有任务沿用启动时的账号配置，暂停后继续也不会改变。账号 2 需使用另一个账号登录并确认。启用后从下次任务开始分工，每个平台最多同时运行两个账号。API 采集不使用浏览器账号。</p></div>
+    <small class="grow">${h(stateText(accounts[p].states?.[1]))}</small>${accounts[p].ready?btn('dual',accounts[p].second?'双账号已启用':'启用双账号',p+':'+Number(!accounts[p].second),accounts[p].second?'active':''):'<small>单账号</small>'}</div>`).join('')}
+    <p>已有任务沿用启动时的账号配置，暂停后继续也不会改变。账号 2 需使用另一个账号登录并确认。启用后从下次任务开始分工，每个平台最多同时运行两个账号。API 采集不使用浏览器账号。</p>
+    <details class="minor-entry space"><summary>导入登录态 JSON（兼容 ai-goofish-monitor 扩展快照 / Linux 无头部署）</summary>
+    <form id="loginState" class="grid space">
+      ${choice('platform','平台',platform,'xianyu')}
+      ${choice('account','账号',{'1':'账号 1','2':'账号 2'},'1')}
+      <label class="full">从 JSON 文件读取（可选）<input type="file" id="loginStateFile" accept=".json,application/json"></label>
+      ${area('content','粘贴登录态 JSON（支持 Playwright storage_state 或 ai-goofish-monitor 扩展导出快照）','','required rows="5"')}
+      <div class="row full">${submit('导入登录态')}${btn('clearLoginState','清除所选快照','','red')}</div>
+    </form></details></div>
   ${btn('guide','采集插件指南')}${btn('algo','定价规则')}${btn('refresh','刷新汇率')}</div></article><article><h3>手动汇率覆盖</h3><form id="fx" class="row">
     ${number('suan_rate','每 100 JPY 折合人民币 (算)',s.manual_fx_rate?Number((s.manual_fx_rate*100).toFixed(5)):'','required min=".001" step="any"')}
     ${submit('应用覆盖')}${btn('clearFx','清除覆盖')}</form></article>
@@ -624,6 +633,14 @@ async function action(a,v,b) {
       const label=target==='pdd'?'拼多多（手机版）':'闲鱼'
       return trigger(null,`请在弹出的 Chrome 中登录${label}账号 ${account}`,target,account)
     }
+    case 'clearLoginState':{
+      const form=$('#loginState')
+      if(!form)return
+      const p=form.elements.platform.value,acct=form.elements.account.value
+      await api('/api/sync/login-state'+'?platform='+encodeURIComponent(p)+'&account='+encodeURIComponent(acct),'DELETE')
+      await settings()
+      return toast(`已清除${platform[p]}账号 ${acct} 的登录态快照`)
+    }
     case 'autoWatch':return auto({scope:'watchlist'},['xianyu'],'已开始自动抓取关注清单闲鱼价格')
     case 'autoOne':return auto({scope:'kit_ids',kit_ids:[Number(v)]},['xianyu'],'已开始抓取该款闲鱼价格')
     case 'autoPddOne':return auto({scope:'kit_ids',kit_ids:[Number(v)]},['pdd'],'已开始抓取该款拼多多价格')
@@ -708,6 +725,16 @@ async function save(form,button) {
       modal.close()
       await refresh()
       return toast('规则与设置已保存')
+    case 'loginState':{
+      const res=await post('/api/sync/login-state',{
+        platform:data.platform,
+        account:Number(data.account),
+        content:data.content
+      })
+      form.reset()
+      await settings()
+      return toast(`已导入 ${res.cookie_count} 条 Cookie（含 ${res.session_cookie_count} 条会话 Cookie）`)
+    }
   }
 }
 async function run(button,fn) {
@@ -722,6 +749,13 @@ document.addEventListener('submit',e=>{
   e.preventDefault()
   const button=e.submitter||e.target.querySelector('button:not([type=button])')
   run(button,()=>save(e.target,button))
+})
+document.addEventListener('change',async e=>{
+  if(e.target.id!=='loginStateFile')return
+  const file=e.target.files?.[0]
+  if(!file)return
+  const form=e.target.closest('form')
+  if(form)form.elements.content.value=await file.text()
 })
 async function start() {
   covers=await api('/static/covers/index.json').catch(()=>({}))
