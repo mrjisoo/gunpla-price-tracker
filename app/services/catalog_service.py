@@ -1,4 +1,5 @@
 import json
+from functools import lru_cache
 from collections import defaultdict
 from datetime import date, timedelta
 from sqlite3 import Connection
@@ -31,6 +32,26 @@ def _kit_values(kit: Kit) -> tuple:
 def _insert_kit(db: Connection, kit: Kit) -> int:
     stamp = now()
     return db.execute(INSERT_SQL, (*_kit_values(kit), stamp, stamp)).lastrowid
+
+
+@lru_cache(maxsize=1)
+def _defaults():
+    return {k["slug"]: k for k in json.loads(SEED_PATH.read_text(encoding="utf8"))}
+
+
+def search_term(kit: dict, platform: str) -> str:
+    field = "search_keyword_" + platform
+    term = kit[field]
+    if _defaults().get(kit["slug"], {}).get(field) != term:
+        return term
+    names = {"mg-00-qan-t": "00Q", "mg-00-seven-sword-g": "00七剑",
+             "mg-00-xn-raiser": "00 XN", "mg-amazing-red-warrior": "红战士",
+             "mg-freedom-2-0": "自由2.0", "rg-hi-nu": "海牛"}
+    if kit["slug"] in names:
+        return ("万代 " if platform == "pdd" else "") + kit["grade"] + " " + names[kit["slug"]]
+    if term.endswith("高达") and len(term.split()[-1]) >= 5:
+        return term[:-2]
+    return term
 
 
 def build_xianyu_url(keyword: str, kit_id: int) -> str:
@@ -203,8 +224,8 @@ def list_kits(
             buy_signal=signal,
             sparkline=prices[1:],
             price_delta_7d=delta,
-            xianyu_url=build_xianyu_url(kit["search_keyword_xianyu"], key),
-            pdd_url=build_pdd_url(kit["search_keyword_pdd"], key),
+            xianyu_url=build_xianyu_url(search_term(kit, "xianyu"), key),
+            pdd_url=build_pdd_url(search_term(kit, "pdd"), key),
         )
         results.append(kit)
     field = {

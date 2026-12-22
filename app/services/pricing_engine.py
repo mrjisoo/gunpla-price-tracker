@@ -63,25 +63,32 @@ def buy_signal(value: float | None, kit: dict, settings: dict, fx: float) -> str
     return "WATCH" if value <= target + 0.5 else "HIGH"
 
 
+def match_key(text: str) -> str:
+    return re.sub(r"[\s·・_‐‑–—/\-\[\]【】()]+", "", normalize(text))
+
+
 def title_error(kit: dict, title: str, text: str) -> str:
     grades = GRADES.findall(normalize(title))
     if grades and kit["grade"].lower() not in [
         {"mgex": "mg", "pgu": "pg"}.get(g, g) for g in grades
     ]:
         return f"比例/系列不符: {grades[0]}"
-    compact = "".join(normalize(text).split())
+    compact = match_key(text)
     for token in kit["exclude_tokens"]:
         if token in ("mgex", "pgu"):
             matched = token in grades
         else:
-            matched = token and "".join(normalize(token).split()) in compact
+            matched = match_key(token) and match_key(token) in compact
         if matched:
             return f"命中排除词: {token}"
     groups = kit["match_tokens"]
     if groups and isinstance(groups[0], str):
         groups = [groups]
     for group in groups:
-        if not any("".join(normalize(t).split()) in compact for t in group):
+        aliases = {"00七剑G": ("00七剑", "007剑"), "00大剑装": ("00xn", "xn00"),
+                   "惊异红战士": ("红战士",), "量子型00": ("00量子", "量子00")}
+        tokens = [v for t in group for v in (t, *aliases.get(t, ()))]
+        if not any(match_key(t) and match_key(t) in compact for t in tokens):
             return "标题未匹配目标模型"
     return ""
 
@@ -275,7 +282,7 @@ def append_rows(
     source: str,
     day: str,
     verified: bool = False,
-) -> None:
+) -> str:
     batch = ("verified:" if verified else "") + uuid4().hex
     stamp = day + now()[10:]
     for item in listings:
@@ -300,6 +307,7 @@ def append_rows(
                 batch,
             ),
         )
+    return batch
 
 
 def ingest_listings(
@@ -325,7 +333,7 @@ def ingest_listings(
     with transaction() as db:
         kit = find_kit(db, kit_id)
         verified = bool(skip_title_match) and source_method in ("manual", "paste", "import")
-        append_rows(
+        batch = append_rows(
             db,
             kit_id,
             platform,
@@ -335,7 +343,13 @@ def ingest_listings(
             verified,
         )
         results = aggregate_day(db, kit, day, read_settings(db))
-        return results.get(platform, {}) | {"snapshots": results, "matched_kit": kit}
+        raw, valid = db.execute(
+            """SELECT count(*), count(CASE WHEN status='valid' THEN 1 END)
+               FROM raw_listings WHERE kit_id=? AND platform=? AND capture_date=? AND batch_id=?""",
+            (kit_id, platform, day, batch),
+        ).fetchone()
+        stats = dict(raw=raw, valid=valid, filtered=raw-valid)
+        return results.get(platform, {}) | {"snapshots": results, "matched_kit": kit, "batch_stats": stats}
 
 
 def rebuild(db: Connection, kit: dict, settings: dict) -> None:

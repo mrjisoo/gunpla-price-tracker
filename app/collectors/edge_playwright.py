@@ -9,6 +9,13 @@ from playwright.async_api import Error, Page, TimeoutError as PlaywrightTimeoutE
 
 from ..db import ROOT
 
+BUSY = re.compile(r"(?:当前|系统|业务|服务|网络)(?:太|较|异常|正)?繁忙|请求过于频繁|操作太频繁|访问过于频繁|请稍后再试")
+class PlatformBusy(Exception):
+    def __init__(self, seconds=600, platform_wide=False):
+        self.platform_wide = platform_wide
+        self.seconds = max(seconds,600)
+        super().__init__("平台繁忙，已暂停派发")
+
 URL_CHALLENGE = re.compile(r"login|passport|verify|captcha", re.I)
 BODY_CHALLENGE = re.compile(
     r"滑块|安全验证|请先?登录|扫码登录|请扫码|人机验证|拖动.{0,6}验证|验证您的身份", re.I
@@ -22,55 +29,53 @@ CHALLENGE_SELECTOR = (
     'iframe[src*="passport" i],[class*="baxia-dialog" i],[id*="nc_wrapper" i],'
     '[class*="login-modal" i],[class*="captcha-modal" i]'
 )
-PROMPT = "检测到登录或验证页面，请在 Edge 窗口中手动完成后，点击网页上的「我已处理，继续」"
+PROMPT = "检测到登录或验证页面，请在 Chrome 窗口中手动完成后，点击网页上的「我已处理，继续」"
 
 CARDS = r"""() => {
-    const output = [], used = new Set();
-    const visible = el => el && el.getClientRects().length &&
-        getComputedStyle(el).visibility === 'visible';
-    let recHeading = null;
-    for (const el of document.querySelectorAll('h1,h2,h3,h4,div,span,p')) {
-        if (!visible(el) || el.children.length > 1) continue;
-        const txt = (el.innerText || '').trim();
-        if (txt === '猜你喜欢' || txt === '为你推荐' || txt === '相似宝贝') {
-            recHeading = el;
-            break;
+    const xy = location.hostname.endsWith('goofish.com');
+    const rows = [], seen = new Set();
+    const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+    const clean = s => (s || '').normalize('NFKC').replace(/\s+/g,' ').trim();
+    const cutoff = [...document.querySelectorAll('div,span,h2,h3,p')].find(el =>
+        !el.childElementCount && /^(猜你喜欢|为你推荐|相似宝贝|相关推荐)$/.test(clean(el.textContent)) && visible(el));
+    function read(card, url, key) {
+        if (!visible(card) || seen.has(key) || (cutoff && cutoff.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+        const price = card.querySelector('[class*="price-wrap"],[class*="current-price"],[data-price]') ||
+            card.querySelector('[class*="price" i]:not([class*="desc" i]):not(del):not(s)');
+        const text = card.innerText.normalize('NFKC');
+        const value = price?.innerText.normalize('NFKC') || text;
+        const amount = value.match(/¥\s*(\d+(?:\s*\.\s*\d{1,2})?)(?![\d.])/) ||
+            (price && value.trim().match(/^(\d+(?:\s*\.\s*\d{1,2})?)元?$/));
+        if (!amount || price?.closest('del,s')) return;
+        const money = Number(amount[1].replace(/\s/g,''));
+        const name = card.querySelector('[class*="main-title"],[class*="wrap-title"],[class*="title" i],[class*="goods-name"]');
+        const title = clean(name?.innerText || card.querySelector('img[alt]')?.alt ||
+            text.split('¥')[0].split('\n').find(t=>t.length>=4 && /[a-z\u3400-\u9fff]/i.test(t)));
+        if (!(money>0) || title.length<3 || !/[a-z\u3400-\u9fff]/i.test(title) || /^(消息|到第|下一页|上一页|猜你喜欢|登录|搜索|综合排序)/.test(title)) return;
+        const condition_tag = clean(card.querySelector('[class*="wrap-cpv"],[class*="condition"]')?.innerText);
+        seen.add(key);
+        rows.push({title, price_cny:money, item_url:url, condition_tag});
+    }
+    if (xy) {
+        for (const card of document.querySelectorAll('a[href*="/item?"]')) {
+            const url = new URL(card.href), id = url.searchParams.get('id');
+            if (/^(www\.)?goofish\.com$/.test(url.hostname) && url.pathname==='/item' && /^\d+$/.test(id))
+                read(card, 'https://www.goofish.com/item?id='+id, id);
+        }
+    } else {
+        for (const img of document.images) {
+            if (!visible(img) || img.width<65 || img.height<65) continue;
+            let card = img.parentElement;
+            for (let n=0; card && n<7 && card!==document.body; n++,card=card.parentElement) {
+                if ([...card.querySelectorAll('img')].filter(i=>i.width>=65 && i.height>=65).length>1) break;
+                const link = card.closest('a[href*="goods_id="]') || card.querySelector('a[href*="goods_id="]');
+                const before = rows.length;
+                read(card,link?.href || '',link?.href || img);
+                if (rows.length>before) break;
+            }
         }
     }
-    const candidates = document.querySelectorAll(
-        'a[href],article,li,[class*="card" i],[class*="goods" i],[class*="item" i],img'
-    );
-    for (const seed of candidates) {
-        if (!visible(seed)) continue;
-        if (recHeading && (recHeading.compareDocumentPosition(seed) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-        let card = seed;
-        for (let depth=0; card && depth<5 && card!==document.body; depth++,card=card.parentElement) {
-            if (used.has(card)) break;
-            if (recHeading && (recHeading.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
-            const text = card.innerText?.trim();
-            if (!text || text.length>500 || card.querySelectorAll('a[href]').length>1) continue;
-            const priceNode = card.querySelector('[class*="price" i]');
-            const priceText = visible(priceNode) ? priceNode.innerText : '';
-            const joinDecimal = s => s.replace(/(\d)\s*\.\s*(?=\d)/g,'$1.');
-            const normalized = joinDecimal(text);
-            const money = normalized.match(/[¥￥]\s*(\d+(?:\.\d+)?)/) ||
-                normalized.match(/(\d+(?:\.\d+)?)\s*元/) ||
-                joinDecimal(priceText).match(/(\d+(?:\.\d+)?)/) ||
-                normalized.match(/(?:^|\n)\s*(\d+(?:\.\d+)?)\s*(?:\n|$)/);
-            if (!money) continue;
-            const title = normalized.replace(money[0],'\n').split('\n').map(t=>t.trim())
-                .filter(t=>/[a-z\u3400-\u9fff]/i.test(t)).sort((a,b)=>b.length-a.length)[0]
-                || card.querySelector('img')?.alt;
-            if (!title || title.length<2) continue;
-            if ([...used].some(other=>card.contains(other)||other.contains(card))) break;
-            used.add(card);
-            const link = card.closest('a[href]') || card.querySelector('a[href]');
-            output.push({title, price_cny:Number(money[1]),
-                item_url:link && /^https?:/.test(link.href) ? link.href : ''});
-            break;
-        }
-    }
-    return output;
+    return rows;
 }"""
 
 
@@ -91,8 +96,9 @@ async def open_login_session(
     done_event: asyncio.Event,
     cancel_event: asyncio.Event,
     platform: str = "xianyu",
+    account: int = 1,
 ) -> None:
-    async with browser() as page:
+    async with browser(platform, account) as page:
         context = page.context
         closed = asyncio.Event()
         context.on("close", lambda *_: closed.set())
@@ -137,23 +143,38 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
                   resume_event: asyncio.Event, cancel_event: asyncio.Event) -> list[dict]:
     if cancel_event.is_set():
         raise asyncio.CancelledError
-    closed = asyncio.Event()
-    if callable(getattr(page, "on", None)):
-        page.on("close", lambda *_: closed.set())
-    ctx = getattr(page, "context", None)
-    if callable(getattr(ctx, "on", None)):
-        ctx.on("close", lambda *_: closed.set())
+    closed = getattr(page, "_tracker_closed", None)
+    if closed is None:
+        closed = asyncio.Event()
+        page._tracker_closed = closed
+        if callable(getattr(page, "on", None)):
+            page.on("close", lambda *_: closed.set())
+        ctx = getattr(page, "context", None)
+        if callable(getattr(ctx, "on", None)):
+            ctx.on("close", lambda *_: closed.set())
+    expected = _platform(url)
     try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        if expected=="pdd" and getattr(response, "status", None) in (429,503):
+            value = response.headers.get("retry-after","")
+            if value and not value.isdigit():
+                from email.utils import parsedate_to_datetime
+                from time import time
+                try:
+                    value = str(max(0, int(parsedate_to_datetime(value).timestamp()-time())+1))
+                except (TypeError, ValueError, OverflowError):
+                    value = ""
+            raise PlatformBusy(int(value) if value.isdigit() else 600, platform_wide=True)
     except PlaywrightTimeoutError:
         pass
-    expected = _platform(url)
     for attempt in range(12):
         await asyncio.sleep(0.5)
         while True:
             if cancel_event.is_set() or closed.is_set():
                 raise asyncio.CancelledError
             body = await page.locator("body").inner_text()
+            if expected=="pdd" and BUSY.search(body) and not URL_CHALLENGE.search(unquote(page.url)):
+                raise PlatformBusy()
             url_blocked = bool(URL_CHALLENGE.search(unquote(page.url)))
             empty_page = bool(EMPTY_RESULT.search(body))
             search_ready = empty_page or bool(SEARCH_UI.search(body))
@@ -193,10 +214,13 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
 
 
 @asynccontextmanager
-async def browser() -> AsyncIterator[Page]:
+async def browser(platform: str = "xianyu", account: int = 1) -> AsyncIterator[Page]:
+    if platform not in ("xianyu", "pdd") or account not in (1, 2):
+        raise ValueError("平台或账号无效")
+    folder = "edge_profile" if (platform, account) == ("xianyu", 1) else f"profiles/{platform}-{account}"
     async with async_playwright() as playwright:
         context = await playwright.chromium.launch_persistent_context(
-            str(ROOT / "data/edge_profile"), channel="msedge", headless=False
+            str(ROOT / "data" / folder), channel="chrome", headless=False
         )
         try:
             yield context.pages[0] if context.pages else await context.new_page()

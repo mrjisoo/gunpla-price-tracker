@@ -41,10 +41,11 @@ def overview() -> dict:
     jobs = list_jobs(1)
     with transaction(write=False) as db:
         config = settings_service.read_settings(db)
+        has_demo = db.execute("SELECT 1 FROM raw_listings WHERE source_method='demo' LIMIT 1").fetchone() is not None
         ready = db.execute(
             "SELECT 1 FROM app_settings WHERE key='_edge_profile_ready' AND value_json='true'"
         ).fetchone()
-    return dict(fx=fx_service.get_latest_rate(), total_kits=len(kits),
+    return dict(fx=fx_service.get_latest_rate(), total_kits=len(kits), has_demo=has_demo,
                 extension_path=str((ROOT / "extension").resolve()),
                 configured_sources=dict(
                     edge_profile_ready=bool(ready),

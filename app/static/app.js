@@ -14,7 +14,7 @@ const grades = {RG:'RG',MG:'MG',PG:'PG'}
 const icons = {
   plug:'M9 3v5m6-5v5M5 8h14m-12 0v4a5 5 0 0010 0V8m-5 9v5',
   sync:'M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0116-1l1 2M3 14l1 2a8.5 8.5 0 0016-1',
-  gear:'M9 3h6l1 3 3 .5 2.5 5-2 2 .5 3-5 3-3-1-3 1-5-3 .5-3-2-2 2.5-5L8 6z M15 12a3 3 0 11-6 0 3 3 0 116 0',
+  gear:'M19.67 8.82L20.05 9.99L22.27 10.37L22.27 13.63L20.05 14.01L19.67 15.18L19.11 16.27L20.41 18.11L18.11 20.41L16.27 19.11L15.18 19.67L14.01 20.05L13.63 22.27L10.37 22.27L9.99 20.05L8.82 19.67L7.73 19.11L5.89 20.41L3.59 18.11L4.89 16.27L4.33 15.18L3.95 14.01L1.73 13.63L1.73 10.37L3.95 9.99L4.33 8.82L4.89 7.73L3.59 5.89L5.89 3.59L7.73 4.89L8.82 4.33L9.99 3.95L10.37 1.73L13.63 1.73L14.01 3.95L15.18 4.33L16.27 4.89L18.11 3.59L20.41 5.89L19.11 7.73Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
   edit:'M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4',
   box:'M12 2L2 7v10l10 5 10-5V7zM2 7l10 5 10-5M12 12v10M7 5l10 5',
   trend:'M2 18l7-8 5 4 8-10m-7 0h7v7',
@@ -30,7 +30,7 @@ function theme(light) {
   document.documentElement.classList.toggle('light',light)
   $('[data-a=theme]').innerHTML = icon(light?'moon':'sun')
 }
-theme(localStorage.theme==='light')
+theme(localStorage.theme!=='dark')
 
 const btn = (a,label,value='',cls='') => `<button type="button" data-a="${h(a)}" data-v="${h(value)}" class="${cls}">${h(label)}</button>`
 const select = (name,options,value,label=name) => `<select name="${name}" aria-label="${h(label)}">${Object.entries(options).map(([k,v])=>`<option value="${h(k)}" ${String(value)===k?'selected':''}>${h(v)}</option>`).join('')}</select>`
@@ -74,41 +74,36 @@ function summary() {
   const o=overview, fx=o.fx, rate=fixed(fx.suan_rate)
   const cached=fx.source==='fallback'||fx.rate_date!==new Date().toLocaleDateString('sv-SE')
   const source=fx.source==='manual'?'手动覆盖':cached?'缓存':'实时'
-  $('#rate').innerHTML=`<strong>当前汇率 ${rate} 算</strong>${tag(source,source==='实时'?'green':'gold')}
-    <small>100 JPY = ¥${rate}</small><small>${fx.source==='fallback'?'离线默认值':time(fx.fetched_at)}</small>`
+  $('#rate').innerHTML=`<i></i>${source}汇率 &nbsp; 100 JPY = <strong>¥${rate}</strong>`
+  $('#rate').title=time(fx.fetched_at)
   $('#cards').innerHTML=[
     ['收录模型',o.total_kits,'box','blue','all'],
     ['已有报价',o.priced_kits,'bars','cyan','priced'],
-    ['今日好价 (≤汇率算)',o.buy_now_count,'tag','green','deals'],
-    ['关注清单好价',o.watchlist_buy_now_count,'star','gold','watched']
+    ['当前好价',o.buy_now_count,'tag','green','deals'],
+    ['我的关注',o.watchlist_count,'star','gold','watched']
   ].map(([name,count,key,color,preset])=>
-    `<button type="button" class="card" data-a="preset" data-v="${preset}"><span><small>${name}</small><b class="${color}">${Number(count)}</b></span><span class="${color}">${icon(key)}</span></button>`
+    `<button type="button" class="card" data-a="preset" data-v="${preset}"><span><small>${name}</small><b>${Number(count)}</b></span><span class="${color}">${icon(key)}</span></button>`
   ).join('')
   syncCards()
-  $('#welcome').hidden=o.priced_kits!==0
-  $('#preview').hidden=localStorage.demo!=='1'||!o.priced_kits
-  $('#intro').textContent=`${o.total_kits} 款万代 RG / MG / PG 模型库与实时汇率已就绪`
-  const {edge_profile_ready:ready,third_party_api,pdd_ddk}=o.configured_sources
-  const provider=third_party_api?'万邦双平台已启用':pdd_ddk?'多多进宝已启用':''
-  $('#sources').innerHTML=btn('login','闲鱼账号态 · '+(ready?'已绑定（可直接抓闲鱼）':'未绑定 · 点此扫码登录闲鱼'),'xianyu',ready?'green':'gold')+
-    btn('settings','静默 API · '+(provider||'未配置（可选）'),'api',provider?'green':'muted')+
-    btn('algo','参考价校验与去噪算法说明','','cyan')
+
+  $('#preview').hidden=!o.has_demo
 }
 function syncCards() {
-  const mode=query.buy_only&&query.watchlist_only?'watched':query.buy_only?'deals':query.priced_only&&!query.watchlist_only?'priced':!query.buy_only&&!query.watchlist_only&&!query.priced_only?'all':''
+  const mode=query.watchlist_only&&!query.buy_only?'watched':query.buy_only?'deals':query.priced_only&&!query.watchlist_only?'priced':!query.buy_only&&!query.watchlist_only&&!query.priced_only?'all':''
   document.querySelectorAll('#cards .card').forEach(c=>c.classList.toggle('active',c.dataset.v===mode))
 }
 function controls() {
   syncCards()
+  $('#filterBtn').classList.toggle('active',query.edition_type!=='all'||query.platform!=='all'||query.buy_only||query.watchlist_only||query.priced_only)
   $('#grades').innerHTML=Object.entries({all:'全部',...grades}).map(([g,label])=>
     `<button data-a="grade" data-v="${g}" class="${query.grade===g?'active':''}">${label}<small>${g==='all'?overview.total_kits:overview.grade_counts[g]}</small></button>`).join('')
   $('#filters').innerHTML=select('edition_type',{all:'全部版本',...editions},query.edition_type,'版本')+
     segment('platform',{all:'双平台最优',xianyu:'仅看闲鱼',pdd:'仅看拼多多'},query.platform)+
     segment('metric',metrics,query.metric)+'<div class="grow"></div>'+
-    '<small id="matchCount" class="match-count"></small>'+
+
     Object.entries({buy_only:'只看好价',watchlist_only:'只看关注',priced_only:'仅看有报价'}).map(([key,label])=>btn('toggle',label,key,'chip '+(query[key]?'active':''))).join('')
   $('#filters').insertAdjacentHTML('beforeend',btn('autoPage','抓当前页闲鱼','','accent'))
-  $('#best').textContent=(platform[query.platform]||'综合最优')+' & 几算'
+  $('#best').textContent=(platform[query.platform]||'最优')+'报价'
 }
 function spark(k) {
   const values=k.sparkline.filter(Number.isFinite), d=k.price_delta_7d
@@ -132,21 +127,59 @@ function quote(k,p) {
     `<b title="${h(s.snapshot_date)}">${money(price)}</b><small>${fixed(s[m+'_suan'])} 算 · ${Number(s.valid_count)}条</small>${chips}`
 }
 function headline(k) {
-  if(k.price_cny==null) return tag('暂无报价')
+  if(k.price_cny==null) return '<small>暂无报价</small>'
   const signal={BUY_NOW:'好价',WATCH:'接近',HIGH:'偏高'}[k.buy_signal]
   const d=k.suan_delta
   return `<b>${money(k.price_cny)}</b> ${tag(fixed(k.suan)+' 算 · '+signal,k.buy_signal)}
     <small>${d===0?'与汇率持平':(d<0?'低于汇率 ':'高于汇率 +')+fixed(Math.abs(d))+'算'}</small>`
 }
 const visibleKits=()=>kits.slice((page-1)*pageSize,page*pageSize)
+let layout=localStorage.kitLayout==='list'?'list':'grid'
+let covers={}
+function coverFor(k){
+  const info=covers[k.slug]
+  return info && info[3]===k.name_en ? info : null
+}
+function coverCredit(cover){
+  const [id,,source]=cover
+  const url=new URL(source)
+  const dalong=url.hostname==='www.dalong.net'
+  const href=dalong?new URL(id+'_i.htm',url):url
+  return `<a target="_blank" rel="noopener noreferrer" href="${h(href.href)}">包装图来源 · ${h(url.hostname.replace(/^www\./,''))} ↗</a>`
+}
+function artwork(k){
+  const cover=coverFor(k)
+  if(!cover)return `<span class="no-cover">${icon('box')}暂无封绘</span>`
+  const [id,mode]=cover
+  const path='/static/covers/'+encodeURIComponent(id)+'.jpg'
+  return `<span class="art ${h(mode)}"><img loading="lazy" decoding="async" src="${path}" alt="${h(k.name_zh)}${mode==='full'?'封绘':'包装实拍'}"></span>`
+}
+function tile(k){
+  const photo=coverFor(k)?.[1]
+  return `<div class="tile"><button class="artwork" data-a="detail" data-v="${Number(k.id)}" aria-label="查看 ${h(k.name_zh)}">
+    ${artwork(k)}${photo&&photo!=='full'?'<span class="photo-label">包装实拍</span>':''}</button>
+    <div class="tile-data"><div class="row">${badges(k)}<span class="grow"></span>${star(k)}</div>
+    ${btn('detail',k.name_zh,k.id,'flat name')}
+    <small>定价 ¥${Number(k.msrp_jpy).toLocaleString()} JPY · 折合 ¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</small>
+    <div class="tile-quote">${headline(k)}${btn('detail','详情 ›',k.id,'flat')}</div></div></div>`
+}
+document.addEventListener('error',e=>{
+  if(e.target.matches?.('.art img'))e.target.parentElement.outerHTML='<span class="no-cover">封绘加载失败</span>'
+},true)
 function render() {
   const total=Math.max(1,Math.ceil(kits.length/pageSize))
   page=Math.min(total,Math.max(1,page))
-  $('#rows').innerHTML=visibleKits().map(k=>`<tr>
-    <td>${star(k)}</td><td>${badges(k)}<small>${h(k.code)}</small></td>
-    <td>${btn('detail',k.name_zh,k.id,'flat name')}<small>${h(k.name_en)} · ${h(k.series)}</small><small>税前 ${money(k.msrp_jpy)} JPY</small></td>
-    <td class="quote">${quote(k,'xianyu')}</td><td class="quote">${quote(k,'pdd')}</td><td>${headline(k)}</td><td>${spark(k)}</td>
-    <td><div class="actions">${btn('autoOne','抓闲鱼',k.id,'accent')}${btn('detail','详情/曲线',k.id)}${links(k)}</div></td></tr>`).join('')||
+  const grid=layout==='grid'
+  $('#gallery').hidden=!grid
+  $('#tableView').hidden=grid
+  document.querySelectorAll('.layout-switch button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===layout)))
+  $('#gallery').innerHTML=grid?(visibleKits().map(tile).join('')||'<div class="empty">没有匹配的模型，请调整筛选条件</div>'):''
+  $('#rows').innerHTML=grid?'':visibleKits().map(k=>`<tr>
+    <td>${star(k)}</td>
+    <td><div class="model"><span class="grade ${h(k.grade)}">${h(k.grade)}</span><div>${btn('detail',k.name_zh,k.id,'flat name')}<small>${h(k.code)}</small></div></div></td>
+    <td>${h(editions[k.edition_type])}</td><td>¥${Number(k.msrp_jpy).toLocaleString()} <small class="currency">JPY</small></td>
+    <td>¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</td><td>${headline(k)}</td><td>${spark(k)}</td>
+    <td>${btn('detail','详情 ›',k.id,'flat')}</td></tr>`).join('')||
     '<tr><td colspan="8" class="empty">没有匹配的模型，请调整筛选条件</td></tr>'
   if($('#matchCount'))$('#matchCount').textContent=`共 ${kits.length} 款`
   $('#pages').innerHTML=`<small class="grow">共 ${kits.length} 款 · 每页 50 款</small>`+
@@ -207,11 +240,12 @@ modal.onclose=()=>{
   if(!modal.open)modal.replaceChildren()
 }
 function detailHeader() {
-  $('#summary').innerHTML=`<div class="row">${star(kit)}${badges(kit)} <b>${h(kit.code)}</b>
+  const cover=coverFor(kit)
+  $('#summary').innerHTML=`${cover?`<div class="cover-detail">${artwork(kit)}${coverCredit(cover)}</div>`:''}<div class="row">${star(kit)}${badges(kit)} <b>${h(kit.code)}</b>
     税前 ${money(kit.msrp_jpy)} JPY <strong class="cyan">当前汇率折合 ¥${fixed(kit.fx_suan*kit.msrp_jpy/100)}</strong>
     ${kit.target_suan?tag('目标 '+fixed(kit.target_suan)+' 算','gold'):''}</div>
     <p>${h(kit.name_en)} · ${h(kit.series)} ${h(kit.msrp_note)}</p>
-    <div class="row">${btn('edit','编辑模型')}${btn('autoOne','抓闲鱼',kit.id,'accent')}${btn('autoPddOne','抓拼多多',kit.id)}${btn('theme','切换主题')}${links(kit)}</div>`
+    <div class="row">${btn('edit','编辑模型')}${btn('autoOne','抓闲鱼',kit.id,'accent')}${btn('autoPddOne','抓拼多多',kit.id)}${links(kit)}</div><div class="row space"><div class="quote">${quote(kit,'xianyu')}</div><div class="quote">${quote(kit,'pdd')}</div></div>`
 }
 async function detail(id) {
   const item=await api(`/api/kits/${id}`)
@@ -360,7 +394,14 @@ function edit(k={}) {
 }
 async function settings(focus) {
   const s=await api('/api/settings')
-  show('规则与设置',`<article><h3>手动汇率覆盖</h3><form id="fx" class="row">
+  const accounts=await api('/api/sync/accounts')
+  show('设置',`<article><h3>采集与数据源</h3><div class="row">
+  <div class="account-panel">${Object.entries(platform).map(([p,label])=>`
+    <div class="row"><b>${label}</b>${btn('login','登录账号 1',p)}
+    ${btn('login',accounts[p].ready?'重新登录账号 2':'添加账号 2',p+':2')}
+    <span class="grow"></span>${accounts[p].ready?btn('dual',accounts[p].second?'双账号已启用':'启用双账号',p+':'+Number(!accounts[p].second),accounts[p].second?'active':''):'<small>单账号</small>'}</div>`).join('')}
+    <p>已有任务沿用启动时的账号配置，暂停后继续也不会改变。账号 2 需使用另一个账号登录并确认。启用后从下次任务开始分工，每个平台最多同时运行两个账号。API 采集不使用浏览器账号。</p></div>
+  ${btn('guide','采集插件指南')}${btn('algo','定价规则')}${btn('refresh','刷新汇率')}</div></article><article><h3>手动汇率覆盖</h3><form id="fx" class="row">
     ${number('suan_rate','每 100 JPY 折合人民币 (算)',s.manual_fx_rate?Number((s.manual_fx_rate*100).toFixed(5)):'','required min=".001" step="any"')}
     ${submit('应用覆盖')}${btn('clearFx','清除覆盖')}</form></article>
   <form id="settings"><article class="grid">
@@ -368,7 +409,7 @@ async function settings(focus) {
     ${choice('default_metric','默认指标',metrics,s.default_metric)}
     ${choice('buy_threshold_mode','好价门槛',{fx_rate:'按汇率',custom:'自定义目标算'},s.buy_threshold_mode)}
     <div class="full">${check('auto_sync_on_open','每日首次打开网页时自动抓取闲鱼（仅补抓今日未更新的关注清单）',s.auto_sync_on_open)}</div>
-    <div class="full">${check('daily_edge_enabled','每日定时同步时自动运行 Edge 抓价（关注清单，未配置 API 的平台）',s.daily_edge_enabled)}</div>
+    <div class="full">${check('daily_edge_enabled','每日定时同步时自动运行 Chrome 抓价（关注清单，未配置 API 的平台）',s.daily_edge_enabled)}</div>
     ${number('global_target_suan','全局目标算（单款优先）',s.global_target_suan)}
     ${number('low_cluster_band_pct','低价带宽 (%)',s.low_cluster_band_pct,'required min="0" step="any"')}
     ${number('low_cluster_max_k','低位样本上限',s.low_cluster_max_k,'required min="1"')}
@@ -390,11 +431,14 @@ async function settings(focus) {
   if(focus==='override')$('#fx input').focus()
   if(focus==='api')$('#apiConfig').scrollIntoView({block:'center'})
 }
-function sync() {
+async function sync() {
+  const accounts=await api('/api/sync/accounts')
+  const occupied=Object.fromEntries(lastJobs.filter(j=>active(j)&&j.scope.workers).map(j=>[j.current_platform,statusNames[j.status]]))
+  const bothBusy=accounts.xianyu.busy&&accounts.pdd.busy
   const unpricedCount=Math.max(0,(overview?.total_kits??0)-(overview?.priced_kits??0))
   const defaultScope=overview?.watchlist_count?'watchlist':'missing_today'
   show('手动更新与独立抓价',`<article><h3>闲鱼 / 拼多多独立自动抓价</h3>
-    <p>闲鱼与拼多多互不干扰，默认只勾选闲鱼。请保持弹出的 Edge 窗口开启，遇登录或验证时请在窗口内完成，再回到看板继续。</p>
+    <p>勾选两个平台可同时采集。每个账号独立使用 Chrome，遇到验证时仅该账号等待。可在设置中添加账号。拼多多每个账号独立间隔 30 秒，遇忙或连续三次无结果时该账号暂停。服务器限流时整个平台暂停。</p>
     <form id="auto" class="row">
     ${select('scope',{
       watchlist:`关注清单 (当前 ${overview?.watchlist_count??0} 款)`,
@@ -405,21 +449,44 @@ function sync() {
       PG:`PG 全部 (${overview?.grade_counts?.PG??0} 款)`,
       all:`全部模型 (${overview?.total_kits??0} 款)`,
     },defaultScope,'抓价范围')}
-    ${check('xianyu','闲鱼',true)}${check('pdd','拼多多（独立可选）',false)}
-    ${submit('开始自动抓价')}${btn('login','登录闲鱼','xianyu')}${btn('login','登录拼多多(手机版)','pdd')}</form></article>
+    ${Object.entries(platform).map(([p,label])=>`<label class="row"><input type="checkbox" name="${p}" ${accounts[p].busy?'disabled':p==='xianyu'||accounts.xianyu.busy?'checked':''}>${label} · ${accounts[p].busy?(occupied[p]||'已有任务'):accounts[p].second?'双账号':'单账号'}</label>`).join('')}
+    ${bothBusy?btn('close','返回总控','', 'primary'):submit('开始自动抓价')}
+    ${!accounts.xianyu.busy?btn('login','登录闲鱼','xianyu'):''}${!accounts.pdd.busy?btn('login','登录拼多多','pdd'):''}</form></article>
     <article class="row">${btn('trigger','刷新实时汇率','fx_only')}${btn('trigger','执行每日定时流程','daily_all')}</article>
     <article><h3>批量上传 CSV / JSON</h3>
     <form id="upload" class="row"><input type="file" name="file" accept=".csv,.json" required>${submit('上传报价')}${btn('csv','下载 CSV 模板')}</form></article>
     <article><h3>最近同步任务</h3><div id="history"></div></article>`)
   return poll()
 }
-const statusNames={pending:'等待中',running:'运行中',waiting_human:'等待人工处理',completed:'已完成',cancelled:'已取消',failed:'失败'}
-const jobNames={auto:'自动抓价',edge_login:'账号登录绑定',fx_only:'刷新汇率',edge_playwright:'Edge 巡检',pdd_ddk:'多多进宝',daily_schedule:'每日更新'}
-const active=j=>['pending','running','waiting_human'].includes(j.status)
+const statusNames={paused:'已暂停',pending:'等待中',running:'运行中',waiting_human:'等待人工处理',completed:'已完成',cancelled:'已取消',failed:'失败'}
+const jobNames={auto:'自动抓价',edge_login:'账号登录绑定',fx_only:'刷新汇率',edge_playwright:'浏览器巡检',pdd_ddk:'多多进宝',daily_schedule:'每日更新'}
+const active=j=>['pending','running','waiting_human','paused'].includes(j.status)
 const waiting=j=>j.status==='waiting_human'
-const jobActions=j=>(waiting(j)?btn('resume',j.job_type==='edge_login'?'我已完成登录':'我已处理，继续',j.id,'primary'):'')+(active(j)?btn('cancel','取消任务',j.id):'')
+const jobActions=j=>{
+  if(!active(j))return ''
+  let controls=''
+  if(j.status==='paused'){
+    const left=Math.ceil((j.scope.until||0)-Date.now()/1000)
+    controls=left>0?`<small>冷却剩余 ${Math.ceil(left/60)} 分钟</small>`:btn('resume','继续',j.id,'primary')
+  }
+  else if(waiting(j)&&!j.scope.workers)controls=btn('resume',j.job_type==='edge_login'?'我已完成登录':'验证完成',j.id,'primary')
+  else if(j.scope.workers)controls=btn('pause','暂停',j.id)
+  return controls+btn('cancel','取消任务',j.id)
+}
 const progress=j=>`${Number(j.processed_items)} / ${Number(j.total_items)}`
-const jobLabel=j=>h(jobNames[j.job_type]||j.job_type)+' · '+h(statusNames[j.status])
+const jobLabel=j=>{
+  const p=platform[j.current_platform||j.scope.platform||j.scope.platforms?.[0]]
+  return h(p?(p+(j.job_type==='edge_login'?' · 登录账号 '+j.scope.account:'采集')):jobNames[j.job_type]||j.job_type)+' · '+h(statusNames[j.status])
+}
+const workerRows=j=>(j.scope.workers||[]).map(w=>{
+  const left=Math.ceil((w.until||0)-Date.now()/1000)
+  const state={cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',failed:'异常'}[w.state]
+  const label=j.scope.source==='edge_playwright'?'账号 '+w.account:'API'
+  return `<div class="row worker"><b>${label}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes} · 有效报价 ${w.valid??"—"} · 过滤数量 ${w.filtered??"—"}</small>
+    <span class="grow">${h(w.state==='failed'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}</span>
+    ${w.state==='cooling'&&left<=0&&active(j)&&j.status!=='paused'?btn('verified','继续账号 '+w.account,j.id+':'+w.account,'primary'):''}
+    ${w.state==='verify'&&active(j)?btn('verified','账号 '+w.account+' 已完成验证',j.id+':'+w.account,'primary'):''}</div>`
+}).join('')
 const lastProcessed=new Map()
 let lastJobs=[],pollTimer,pollId=0
 async function poll() {
@@ -429,12 +496,23 @@ async function poll() {
     const jobs=await api('/api/sync/jobs')
     if(id!==pollId)return
     const current=jobs.filter(active)
-    $('#jobs').innerHTML=current.map(j=>`<article class="row ${waiting(j)?'wait':''}">
-      <b>${jobLabel(j)}</b><progress value="${Number(j.processed_items)}" max="${Number(j.total_items)||1}"></progress>
-      ${progress(j)} ${h(j.current_kit_name)} ${h(platform[j.current_platform])}
-      <span class="grow">${h(j.message)}</span>${jobActions(j)}</article>`).join('')
+    const collecting=current.filter(j=>j.scope.workers)
+    const sum=fn=>collecting.reduce((n,j)=>n+Number(fn(j)||0),0)
+    const allPaused=collecting.every(j=>j.status==='paused')
+    const latest=jobs.find(j=>!active(j)&&j.scope.valid!=null)
+    const summary=collecting.length?[
+      sum(j=>j.processed_items)+' / '+sum(j=>j.total_items),sum(j=>j.scope.quotes),
+      sum(j=>j.scope.valid),sum(j=>j.scope.filtered)
+    ]:latest?[progress(latest),latest.scope.quotes,latest.scope.valid,latest.scope.filtered]:null
+    const totals=summary?`<div class="row totals"><b>${collecting.length?'采集总控':'最近一次 · '+jobLabel(latest)}</b>
+      <small>${collecting.length?(allPaused?'已暂停':'按平台统计'):time(latest.finished_at)}</small>
+      <div class="sync-stats">${['已搜索','原始报价','有效报价','过滤数量'].map((label,i)=>
+        `<div><small>${label}</small><strong>${summary[i]}</strong></div>`).join('')}</div></div>`:''
+    $('#jobs').innerHTML=totals+current.map(j=>`<article class="job ${waiting(j)?'wait':''}">
+      <div class="row"><b>${jobLabel(j)}</b><progress value="${Number(j.processed_items)}" max="${Number(j.total_items)||1}"></progress>
+      ${progress(j)}<span class="grow">${h(j.message)}</span>${jobActions(j)}</div>${workerRows(j)}</article>`).join('')
     if($('#history'))$('#history').innerHTML=table(['任务 / 状态','进度','消息','开始 / 结束','操作'],jobs.map(j=>`<tr>
-      <td>${jobLabel(j)}</td><td>${progress(j)}<small>${h(j.current_kit_name)} ${h(platform[j.current_platform])}</small></td><td>${h(j.message)}</td><td>${time(j.started_at)}<small>${time(j.finished_at)}</small></td><td>${jobActions(j)}</td></tr>`))
+      <td>${jobLabel(j)}</td><td>${progress(j)}<small>${h(j.current_kit_name)} ${h(platform[j.current_platform])}</small></td><td>${h(j.message?.replaceAll('Edge','Chrome'))}</td><td>${time(j.started_at)}<small>${time(j.finished_at)}</small></td><td>${jobActions(j)}${active(j)?workerRows(j):''}</td></tr>`))
     const done=jobs.filter(j=>!active(j)&&lastJobs.some(old=>old.id===j.id&&active(old)))
     lastJobs=jobs
     const advanced=current.some(j=>j.processed_items>(lastProcessed.get(j.id)??0))
@@ -449,11 +527,12 @@ async function poll() {
   }
 }
 const auto=(scope,platforms=['xianyu'],message)=>trigger({mode:'auto',platforms,...scope},message)
-async function trigger(data,message='同步任务已创建',loginPlatform='xianyu') {
-  const job=data?await post('/api/sync/trigger',data):await post('/api/sync/open-login?platform='+encodeURIComponent(loginPlatform))
+async function trigger(data,message='同步任务已创建',loginPlatform='xianyu',account='1') {
+  const job=data?await post('/api/sync/trigger',data):await post('/api/sync/open-login?platform='+encodeURIComponent(loginPlatform)+'&account='+encodeURIComponent(account))
   lastJobs.unshift(job)
   drawer.close()
-  toast(message)
+  modal.close()
+  toast([message,...(job.skipped||[])].join(' · '))
   await poll()
 }
 
@@ -469,9 +548,11 @@ function download() {
 }
 async function action(a,v,b) {
   switch(a) {
+    case 'layout':layout=v;localStorage.kitLayout=v;return render()
+    case 'filters':{const f=$('#filters');f.hidden=!f.hidden;b.setAttribute('aria-expanded',String(!f.hidden));return}
     case 'close':return b.closest('dialog').close()
     case 'theme':{
-      const light=localStorage.theme!=='light'
+      const light=localStorage.theme==='dark'
       localStorage.theme=light?'light':'dark'
       theme(light)
       if(drawer.open&&trendData)draw()
@@ -488,8 +569,8 @@ async function action(a,v,b) {
         const on=!(query.buy_only&&!query.watchlist_only&&!query.priced_only)
         Object.assign(query,{buy_only:on,watchlist_only:false,priced_only:false})
       }else if(v==='watched'){
-        const on=!(query.buy_only&&query.watchlist_only&&!query.priced_only)
-        Object.assign(query,{buy_only:on,watchlist_only:on,priced_only:false})
+        const on=!query.watchlist_only
+        Object.assign(query,{buy_only:false,watchlist_only:on,priced_only:false})
       }
       return list()
     }
@@ -525,16 +606,23 @@ async function action(a,v,b) {
       const load=a==='load'
       toast(load?'正在生成 30 天模拟报价…':'正在清理演示样本…')
       await post(load?'/api/demo/load':'/api/demo/clear')
-      localStorage.demo=load?'1':'0'
       modal.close()
       await refresh()
       return toast(load?'已加载模拟报价，可在设置中清空':'已清空演示数据')
     }
     case 'detail':return detail(v)
+    case 'dual':{
+      const [p,enabled]=v.split(':')
+      const a=await post('/api/sync/accounts/'+p+'?second='+enabled)
+      b.dataset.v=p+':'+Number(!a[p].second)
+      b.classList.toggle('active',a[p].second)
+      b.textContent=a[p].second?'双账号已启用':'启用双账号'
+      return toast('下次采集使用'+(a[p].second?'两个账号':'账号 1'))
+    }
     case 'login':{
-      const target=v||'xianyu'
+      const [target,account='1']=(v||'xianyu').split(':')
       const label=target==='pdd'?'拼多多（手机版）':'闲鱼'
-      return trigger(null,`请在弹出的 Edge 中登录${label}`,target)
+      return trigger(null,`请在弹出的 Chrome 中登录${label}账号 ${account}`,target,account)
     }
     case 'autoWatch':return auto({scope:'watchlist'},['xianyu'],'已开始自动抓取关注清单闲鱼价格')
     case 'autoOne':return auto({scope:'kit_ids',kit_ids:[Number(v)]},['xianyu'],'已开始抓取该款闲鱼价格')
@@ -557,10 +645,10 @@ async function action(a,v,b) {
     case 'sync':return sync()
     case 'csv':return download()
     case 'trigger':return trigger({mode:v,scope:v==='daily_all'?'watchlist':'all'})
-    case 'resume':case 'cancel':{
-      const id=encodeURIComponent(v)
-      await post(a==='resume'?`/api/sync/jobs/${id}/resume`:`/api/sync/jobs/${id}/cancel`)
-      toast(a==='resume'?'已请求继续':'已请求取消')
+    case 'pause':case 'verified':case 'resume':case 'cancel':{
+      const [id,account]=v.split(':')
+      await post('/api/sync/jobs/'+encodeURIComponent(id)+'/'+(a==='verified'?'resume?account='+account:a))
+      toast({pause:'已停止分派新模型',resume:'已请求继续',verified:'已请求继续该账号',cancel:'已取消该任务'}[a])
       return poll()
     }
   }
@@ -636,6 +724,7 @@ document.addEventListener('submit',e=>{
   run(button,()=>save(e.target,button))
 })
 async function start() {
+  covers=await api('/static/covers/index.json').catch(()=>({}))
   const settings=await api('/api/settings')
   query.metric=settings.default_metric
   await Promise.all([refresh(),poll()])

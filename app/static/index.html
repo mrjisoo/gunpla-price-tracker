@@ -4,71 +4,32 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>高达胶价雷达</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="/static/antenna.svg">
 <link rel="stylesheet" href="/static/styles.css">
 <script defer src="/static/vendor/echarts.min.js"></script>
 <script type="module" src="/static/app.js"></script>
 </head>
 <body>
 <header><div class="wrap row">
-<svg class="logo" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.5">
-<circle cx="24" cy="24" r="20" stroke-dasharray="55 8" transform="rotate(5 24 24)"/>
-<circle cx="24" cy="24" r="12" opacity=".55"/>
-<path d="M24 24L41 7A24 24 0 0 1 48 24Z" fill="currentColor" opacity=".25"/>
-<path d="M24 24L41 7M24 0v8M24 40v8M0 24h8M40 24h8"/><circle cx="24" cy="24" r="3" fill="currentColor"/><circle cx="14" cy="16" r="2"/>
-</svg>
-<div class="grow"><h1>高达胶价雷达</h1><small>万代 RG / MG / PG 闲鱼 &amp; 拼多多每日胶价与几算趋势</small></div>
-<nav class="row">
-<button data-a="guide" data-icon="plug">采集插件指南</button>
-<button data-a="settings" data-icon="gear">规则与设置</button>
-<button data-a="new">＋ 新增模型</button>
-<button class="primary" data-a="sync" data-icon="sync">一键抓闲鱼</button>
-<button data-a="theme" aria-label="切换主题" title="切换主题"></button>
-</nav></div></header>
+<img src="/static/antenna.svg" width="37" height="37" alt=""><h1 class="grow">高达胶价雷达</h1>
+<nav class="row"><button data-a="theme" aria-label="切换主题"></button><button data-a="settings" data-icon="gear">设置</button></nav></div></header>
 <main class="wrap">
-<div class="row fx"><div id="rate" class="row grow"></div>
-<button data-a="refresh" data-icon="sync">刷新汇率</button><button data-a="override" data-icon="edit">汇率覆盖</button></div>
-<div class="row" id="sources"></div>
+<div class="hero"><div class="eyebrow">GUNPLA &nbsp; / &nbsp; PRICE TRACKER</div><h2>价格监控 <span id="preview" hidden>含演示报价</span></h2>
+<div id="rate"></div><button class="primary" data-a="sync" data-icon="sync">更新报价</button></div>
 <div id="cards"></div>
-<div id="preview" hidden><article class="row wait"><b class="grow">演示预览 · 模拟报价参与统计</b><button data-a="clear">清空演示数据</button></article></div>
+
 <div id="jobs"></div>
-<section id="welcome" hidden>
-<svg class="mech" viewBox="0 0 330 134" aria-hidden="true">
-<defs><g id="half" stroke-linejoin="round">
-<path fill="#34546c" d="M165 9L131 17 109 40 98 76 104 103 132 123 165 131Z"/>
-<path fill="#a7c5d5" d="M151 13L127 22 111 45 110 64 137 58 151 39Z"/>
-<path fill="#6891ae" d="M127 22L138 36 130 51 110 64 116 39Z"/>
-<path fill="#163245" d="M103 53L93 60 89 91 109 106 116 68Z"/>
-<path fill="#9ab8ce" d="M116 63L102 79 99 108 131 120 124 88 136 70Z"/>
-<path fill="#36536b" d="M112 81L104 102 122 110 119 89Z"/>
-<path fill="#102332" d="M126 63L165 69 165 91 141 91 130 82Z"/>
-<path fill="#44fff6" stroke="#51fcff" d="M137 73L159 79 155 84 142 81Z"/>
-<path fill="#d6ebf5" d="M165 78L142 91 140 109 158 122 165 118Z"/>
-<path fill="#728fa2" d="M142 91L135 86 129 99 140 109Z"/>
-<path d="M147 96L159 100M147 101L159 105M147 106L159 110"/>
-<path fill="#effaff" d="M165 68L127 50 42 9 109 57 134 70 165 77Z"/>
-<path fill="#6b9eb7" d="M42 9L134 63 165 71 134 70 109 57Z"/>
-<path fill="#ffca64" d="M160 67L131 52 75 3 140 43 165 51Z"/>
-<path fill="#bf823d" d="M75 3L146 53 160 57 160 67 131 52Z"/>
-</g></defs>
-<g stroke="#0d263b" stroke-width="2"><use href="#half"/><use href="#half" transform="translate(330) scale(-1 1)"/>
-<path fill="#d0e5ef" d="M143 5H187L179 47H151Z"/><path fill="#122e43" d="M150 12H180L177 28H153Z"/><path stroke="#52fff2" stroke-width="5" d="M155 20H175"/>
-<path fill="#ed614e" d="M146 39H184L179 64 165 78 151 64Z M155 115L165 108 175 115 171 131H159Z"/>
-<path fill="#9f3b3f" d="M165 44H178L175 61 165 71Z"/></g></svg>
-<h2 id="intro"></h2>
-<p>闲鱼与拼多多支持独立自动抓取，无需手动填链接或价格；目前默认先抓闲鱼（登录一次永久记住）：</p>
-<div class="row">
-<button class="primary" data-a="login" data-v="xianyu">① 首次扫码登录闲鱼（仅需1次）</button>
-<button class="accent" data-a="autoWatch">② 一键抓取闲鱼价格（关注清单）</button></div>
-<div class="row"><button class="flat" data-a="settings" data-v="api">配置静默 API</button>
-<button class="flat" data-a="load" data-icon="trend">加载 30 天演示数据预览效果</button></div>
-</section>
 <section id="board">
-<div class="row controls"><div id="grades" class="row grow"></div>
-<input id="search" type="search" placeholder="搜索模型名称 / 英文名 / 编号 / 系列..." aria-label="搜索模型">
-<select id="sort" aria-label="排序"><option value="suan_asc">几算从低到高</option><option value="suan_delta_asc">低于汇率最多</option><option value="price_asc">价格从低到高</option><option value="drop_7d_desc">7日跌幅最大</option><option value="msrp_desc">发售价从高到低</option><option value="code_asc">按编号</option></select></div>
-<div class="row controls" id="filters"></div>
-<div class="scroll"><table class="market"><thead><tr><th>关注</th><th>比例 &amp; 版本</th><th>模型名称 / 日元发售价</th><th>闲鱼参考价</th><th>拼多多参考价</th><th id="best">综合最优 &amp; 几算</th><th>7日趋势</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="row controls"><h2>模型库</h2><small id="matchCount" class="grow"></small>
+<input id="search" type="search" placeholder="搜索名称、编号或系列" aria-label="搜索模型">
+<div class="layout-switch" role="group" aria-label="布局">
+<button data-a="layout" data-v="grid" aria-label="卡片布局" title="卡片布局"><svg viewBox="0 0 20 20" fill="currentColor"><rect x="2" y="2" width="7" height="7" rx="1.5"/><rect x="11" y="2" width="7" height="7" rx="1.5"/><rect x="2" y="11" width="7" height="7" rx="1.5"/><rect x="11" y="11" width="7" height="7" rx="1.5"/></svg></button>
+<button data-a="layout" data-v="list" aria-label="列表布局" title="列表布局"><svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 4h1m4 0h9M3 10h1m4 0h9M3 16h1m4 0h9"/></svg></button></div>
+<button data-a="new">＋ 新增模型</button></div>
+<div class="row toolbar"><div id="grades" class="row grow"></div>
+<select id="sort" aria-label="排序"><option value="suan_asc">几算从低到高</option><option value="suan_delta_asc">低于汇率最多</option><option value="price_asc">价格从低到高</option><option value="drop_7d_desc">7日跌幅最大</option><option value="msrp_desc">发售价从高到低</option><option value="code_asc">按编号</option></select><button id="filterBtn" aria-expanded="false" data-a="filters"><svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>筛选</button></div>
+<div class="row controls" id="filters" hidden></div>
+<div id="gallery" hidden></div><div id="tableView" class="scroll" hidden><table class="market"><thead><tr><th>关注</th><th>模型名称</th><th>版本</th><th>税前定价</th><th>汇率折算</th><th id="best">最优报价</th><th>7 日趋势</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 <footer class="row" id="pages"></footer>
 </section>
 </main>

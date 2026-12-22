@@ -14,6 +14,7 @@ class Trigger(Model):
     scope: Literal["all", "watchlist", "grade", "kit_ids", "priced", "unpriced", "missing_today"] = "watchlist"
     grade: Grade = "all"
     kit_ids: list[int] = []
+    start_paused: bool = False
     platforms: list[Platform] = ["xianyu", "pdd"]
 
 
@@ -23,9 +24,9 @@ def jobs(limit: int = Query(30, ge=1, le=500)) -> list[dict]:
 
 
 @router.post("/open-login")
-async def open_login(platform: Literal["xianyu", "pdd", "both"] = "xianyu") -> dict:
+async def open_login(platform: Literal["xianyu", "pdd", "both"] = "xianyu", account: int = Query(1, ge=1, le=2)) -> dict:
     try:
-        return await manager.open_login_wizard(platform)
+        return await manager.open_login_wizard(platform, account)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -46,8 +47,23 @@ async def trigger(data: Trigger) -> dict:
 
 
 @router.post("/jobs/{job_id}/resume")
-async def resume(job_id: str) -> dict:
-    return manager.resume_job(job_id)
+async def resume(job_id: str, account: int | None = Query(None, ge=1, le=2)) -> dict:
+    return manager.resume_job(job_id, account)
+
+
+@router.post("/jobs/{job_id}/pause")
+async def pause(job_id: str) -> dict:
+    return manager.pause_job(job_id)
+
+
+@router.get("/accounts")
+def accounts() -> dict:
+    return manager.accounts()
+
+
+@router.post("/accounts/{platform}")
+async def configure(platform: Platform, second: bool) -> dict:
+    return manager.configure(platform, second)
 
 
 @router.post("/jobs/{job_id}/cancel")
