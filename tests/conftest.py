@@ -1,6 +1,12 @@
 from contextlib import closing
 
+import os
+
 import pytest
+
+# Never upload temporary test data using a developer's .env.
+os.environ["GUNPLA_ROLE"] = "collector"
+os.environ["GUNPLA_CLOUD_URL"] = ""
 
 from app.db import connect, init_db
 from app.services.catalog_service import create_kit

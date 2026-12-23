@@ -509,6 +509,13 @@ function openPref(id){
   $('[name=prefMenu]').value=id
   $('.pref-footer').hidden=['accounts','data'].includes(id)
   $('.pref-scroll').scrollTop=0
+  if(id==='data'){
+    const status=$('#publication')
+    api('/api/publication').then(s=>{
+      const state={connected:'已连接',disabled:'未启用，请在 .env 中配置云端地址和密钥',retrying:'连接失败，正在重试',connecting:'正在连接'}
+      status.textContent=state[s.state]+(s.last_sync?' · 最近通信 '+new Date(s.last_sync).toLocaleString():'')
+    }).catch(()=>status.textContent='无法获取同步状态')
+  }
 }
 async function settings(focus) {
   const s=await api('/api/settings')
@@ -592,6 +599,7 @@ async function settings(focus) {
       ${btn('guide','采集插件指南','','flat')}
     </section>
     <section data-pref="data" hidden>
+      <article><h3>云端同步</h3><p id="publication">正在获取连接状态…</p></article>
       <article><h3>汇率管理</h3>
         <div class="row"><b id="prefRate" class="grow">100 日元 ≈ ${fixed(overview?.fx?.suan_rate)} 元</b>${btn('refresh','刷新汇率','','flat')}</div>
 <form id="fx" class="row">

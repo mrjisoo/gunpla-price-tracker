@@ -1,0 +1,67 @@
+:root{font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#171d29;background:#f5f6fa;--blue:#0963ee;--dim:#626e81;--line:#e4e8f0;--panel:white;--soft:#f1f4f9}
+*{box-sizing:border-box}
+body,h1,h2,p{margin:0}
+.wrap{width:min(1180px,93%);margin:auto}
+header{background:var(--panel);border-bottom:1px solid var(--line)}
+.bar{display:flex;align-items:center;gap:12px}
+header .bar{height:66px}
+strong{font-size:18px;margin-right:auto;white-space:nowrap}
+button,input,select{font:inherit;font-size:14px;color:inherit;border:0;border-radius:11px;background:var(--soft);padding:11px 15px;min-width:0}
+button,select{cursor:pointer;font-weight:550}
+button:hover{color:var(--blue)}
+.active,.active:hover{color:white;background:var(--blue)}
+small,#empty{color:var(--dim);font-size:13px}
+#user{overflow:hidden;text-overflow:ellipsis}
+.hero{margin:24px 0;padding:40px 4%;border-radius:22px;background:linear-gradient(90deg,#e4f0ff 30%,transparent 67%),url(/hero.png) right 44% / 70% auto no-repeat,#e4f0ff;color:#122544}
+h1{font-size:34px;letter-spacing:-1px}
+#summary{margin:12px 0 6px;font-weight:550}
+#time{color:#435875}
+.tools{flex-wrap:wrap;margin:24px 0}
+#tabs{margin-right:auto;display:flex;gap:4px;background:var(--panel);padding:4px;border-radius:14px}
+#tabs button:not(.active){background:none}
+.tools input,.tools select{background:var(--panel);border:1px solid var(--line)}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:18px;padding-bottom:22px}
+article,dialog{background:var(--panel);border-radius:18px;border:1px solid var(--line);overflow:hidden;position:relative;box-shadow:0 4px 16px #22385b06}
+.model{background:none;width:100%;padding:0;text-align:left;display:block}
+.art{display:grid;place-items:center;aspect-ratio:1.65;background:var(--soft);color:var(--dim);position:relative;overflow:hidden}
+.art img{position:absolute;width:100%;height:100%;object-fit:contain}
+.art img:first-child{object-fit:cover;filter:blur(3px);opacity:.55}
+.info{display:grid;padding:15px;gap:9px}
+.name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:16px}
+.price{font-size:21px;font-variant-numeric:tabular-nums}
+.price em{font-size:12px;font-style:normal;vertical-align:middle;padding:4px 7px;border-radius:7px;background:#daf6e8;color:#057044;margin-left:8px}
+.star,.close{position:absolute;right:11px;top:11px;border-radius:50%;padding:0;width:35px;height:35px;background:var(--panel);font-size:23px;box-shadow:0 1px 9px #10204224}
+.star[aria-pressed=true]{color:#ed9410}
+dialog{width:min(450px,94vw);padding:28px;color:inherit;margin:auto;overflow:auto}
+dialog::backdrop{background:#13284555;backdrop-filter:blur(6px)}
+h2{padding-right:25px;font-size:21px;margin-bottom:18px}
+form,label{display:grid;gap:9px}
+label{margin-top:8px}
+#switch{width:100%;background:none;color:var(--blue);margin-top:8px}
+[role=alert]{color:#e44936;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right;margin-top:15px}
+td,th{padding:12px 2px;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left}
+#notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#172237;color:white;border-radius:12px;padding:13px 18px}
+@media(max-width:740px){
+ .hero{padding:24px 16px;margin:15px 0;background-size:auto,auto 100%,auto;background-position:center,20% center,center;background-image:linear-gradient(90deg,#e4f0ff 15%,#e4f0ffdb 42%,transparent 83%),url(/hero.png)}
+ h1{font-size:26px}
+ #summary,#time{font-size:12px}
+ #list{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .tools{gap:6px;margin:14px 0}
+ #tabs{width:100%}
+ #tabs button{flex:1}
+ .tools input{flex:1;width:0}
+ .tools select,.tools input,button{font-size:13px;padding:10px 6px}
+ .info{padding:11px;gap:7px}
+ .name{font-size:14px}
+ .price{font-size:17px}
+ .price em{margin-left:4px;font-size:10px;padding:3px}
+ .bar{gap:6px}
+ strong{font-size:16px}
+ .star{width:30px;height:30px;font-size:20px;top:6px;right:6px}
+ dialog{padding:20px}
+}
+@media(prefers-color-scheme:dark){
+ :root{background:#101520;color:#eef2fa;--panel:#1c2433;--dim:#abb8d0;--line:#2c3849;--soft:#263044;--blue:#2576f7;color-scheme:dark}
+}

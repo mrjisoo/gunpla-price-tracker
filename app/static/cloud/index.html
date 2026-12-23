@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>高达胶价雷达 · 模型行情</title>
+<link rel="icon" href="/antenna.svg">
+<link rel="stylesheet" href="/ui/site.css">
+<script type="module" src="/ui/site.js"></script>
+</head>
+<body>
+<header><div class="wrap bar"><img src="/antenna.svg" width="34" alt=""><strong>高达胶价雷达</strong><small id="user"></small><button id="account">登录 / 注册</button></div></header>
+<main class="wrap">
+<section class="hero"><h1>模型行情</h1><div id="summary">正在加载行情…</div><small id="time"></small></section>
+<div class="bar tools"><div id="tabs"><button data-type="all" class="active">全部模型</button><button data-type="buy">当前好价</button><button data-type="star">我的关注</button></div>
+<input type="search" id="query" placeholder="搜索模型、编号或系列" aria-label="搜索模型">
+<select id="grade" aria-label="等级"><option value="">全部等级</option><option>RG</option><option>MG</option><option>PG</option></select>
+<select id="platform" aria-label="平台"><option value="all">综合报价</option><option value="xianyu">闲鱼</option><option value="pdd">拼多多</option></select></div>
+<div id="list"></div><p id="empty"></p>
+</main>
+<dialog id="auth"><button class="close" aria-label="关闭">×</button><h2>登录</h2>
+<form id="credentials">
+<label>用户名<input required name="name" minlength="3" maxlength="32" autocomplete="username" placeholder="3–32 位中英文、数字或下划线"></label>
+<label>密码<input required name="password" minlength="10" maxlength="128" type="password" autocomplete="current-password" placeholder="至少 10 位"></label>
+<p role="alert"></p><button class="active">登录</button></form>
+<button id="switch">创建新账户</button></dialog>
+<dialog id="detail"><button class="close" aria-label="关闭">×</button><h2></h2><section></section></dialog>
+<div role="status" id="notice" hidden></div>
+</body></html>

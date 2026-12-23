@@ -71,6 +71,10 @@
 - **Python 3.11+**（推荐 Python 3.12）
 - **Windows** 已安装 Microsoft Edge（macOS / Linux 可在安装依赖后运行 `playwright install chromium`）
 
+### 云端与本地分离部署
+
+同一套代码通过 `.env` 中的 `GUNPLA_ROLE` 选择角色。云端 `cloud` 提供行情、注册登录和个人关注，本地 `collector` 负责采集和增量同步。详见[双端部署说明](DEPLOY.md)。
+
 ### 安装与启动
 
 ```powershell
