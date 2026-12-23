@@ -643,3 +643,75 @@ header nav .icon{stroke-width:1.7}
  #audit td:nth-child(4) small{display:inline;margin-left:6px}
  #audit td:last-child{grid-row:3;align-self:center;text-align:left}
 }
+
+/* Settings window */
+#modal:has(.pref-layout){width:min(900px,96vw);height:min(720px,92dvh);overflow:hidden;border:1px solid var(--line);border-radius:22px;box-shadow:0 26px 92px #03091540;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+#modal:has(.pref-layout)::backdrop{background:#0a12294d;backdrop-filter:blur(7px)}
+#modal:has(.pref-layout) .head{height:60px;padding:0 22px;background:var(--panel)}
+#modal:has(.pref-layout) .head h2{font-size:19px}
+#modal:has(.pref-layout) .head button{width:31px;height:31px;border:0;background:var(--inset);border-radius:50%;font-size:0;padding:0;gap:0;color:var(--dim)}
+#modal:has(.pref-layout) .head button:after{content:"×";font-size:21px}
+#modal:has(.pref-layout)>.content{padding:0;height:calc(100% - 60px)}
+.pref-layout{display:grid;grid-template-columns:198px minmax(0,1fr);height:100%;font-size:14px}
+.pref-nav{display:block;overflow-y:auto;padding:14px 10px;background:var(--panel);border-right:1px solid var(--line)}
+.pref-nav button{justify-content:flex-start;background:none;border:0;gap:11px;width:100%;padding:7px 12px;margin-bottom:4px;border-radius:10px;font-size:14px;color:var(--text)}
+.pref-nav button:hover{background:var(--inset)}
+.pref-nav button[aria-current=true]{color:var(--cyan);background:color-mix(in srgb,var(--cyan) 11%,transparent);font-weight:600}
+.pref-nav span{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;color:white}
+.pref-nav .icon{width:17px;height:17px}
+.pref-main{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--bg)}
+.pref-heading{padding:24px 28px 0}
+.pref-heading h3{font-size:23px;letter-spacing:-.6px;margin:0}
+.pref-heading select{display:none}
+.pref-scroll{overflow:auto;overscroll-behavior:contain;padding:0 28px 24px;flex:1}
+.pref-scroll form#settings,.pref-scroll section[data-pref]{margin:0;padding:0;background:none;border:0;box-shadow:none}
+.pref-scroll h4{font-size:13px;color:var(--dim);font-weight:500;margin:21px 4px 8px}
+.pref-scroll article,.pref-scroll .account-panel>.space,.pref-scroll .minor-entry{margin:16px 0 0;padding:17px;background:var(--panel);border:1px solid var(--line);border-radius:15px;box-shadow:none}
+.pref-scroll article h3{font-size:16px}
+.pref-scroll article h3:before{display:none}
+.pref-scroll .pref-list{padding:0 17px;margin:0}
+.pref-scroll .pref-list>*{margin:0;min-height:54px;padding:9px 0}
+.pref-list>*+*,.pref-scroll .account-panel .row+.row{border-top:1px solid var(--line)}
+.pref-list>label,.pref-range,.pref-list #limitControl label{display:flex;align-items:center;justify-content:space-between;color:var(--text);font-size:14px;gap:12px}
+.pref-list>label.row{flex-direction:row-reverse;flex-wrap:nowrap;cursor:pointer}
+.pref-list label:has(textarea){display:grid;grid-template-columns:1fr}
+.pref-list :is(input:not([type=checkbox]),select,textarea){background:var(--inset);border:1px solid transparent;border-radius:9px;font-size:14px;color:var(--text);padding:7px 10px;min-width:0}
+.pref-list input:not([type=checkbox]){width:104px;text-align:center}
+.pref-list input[type=time],.pref-list select{width:auto;max-width:52%}
+.pref-list input[type=checkbox]{appearance:none;flex:none;width:42px;height:25px;margin:0;padding:3px;border:none;border-radius:20px;background:#90939c66;cursor:pointer;transition:background .15s}
+.pref-list input[type=checkbox]:checked{background:#28bc60}
+.pref-list input[type=checkbox]:before{content:"";display:block;width:19px;height:19px;border-radius:50%;background:white;box-shadow:0 1px 4px #0003;transition:transform .15s}
+.pref-list input[type=checkbox]:checked:before{transform:translateX(17px)}
+.pref-list .pref-range span{margin-right:auto}
+.pref-list .pref-range input:not([type=checkbox]){width:78px}
+.pref-list #limitControl label{flex:1}
+.pref-scroll p,.pref-scroll small{font-size:12px;color:var(--dim);line-height:1.65}
+.pref-scroll p{margin:8px 4px 0}
+.pref-scroll .account-panel .row+.row{margin:10px 0 0;padding-top:10px}
+.pref-main button{font-size:13px;min-height:33px;border-radius:9px;box-shadow:none}
+.pref-main button.primary{background:#0876e8;color:white;border:none}
+.pref-main button.primary:hover{background:#0969cc}
+.pref-footer{display:flex;gap:12px;justify-content:flex-end;padding:14px 28px;border-top:1px solid var(--line);background:var(--panel)}
+.pref-footer button{padding:8px 16px}
+.pref-scroll .minor-entry summary{color:var(--cyan)}
+.pref-main :is(input,select,textarea){max-width:100%}
+@media(max-width:720px){
+ #modal:has(.pref-layout){height:96dvh;max-height:96dvh;width:96vw}
+ #modal:has(.pref-layout) .head{padding:0 16px}
+ .pref-layout{display:block}
+ .pref-main{height:100%}
+ .pref-nav,.pref-heading h3{display:none}
+ .pref-heading{padding:12px 14px 4px}
+ .pref-heading select{display:block;width:100%;font-size:16px;font-weight:600;background-color:var(--panel)}
+ .pref-scroll{padding:0 13px 18px}
+ .pref-scroll .pref-list{padding:0 12px}
+ .pref-scroll h4{margin-top:15px}
+ .pref-range{gap:7px}
+ .pref-list .pref-range input:not([type=checkbox]){width:65px}
+ .pref-footer{padding:12px;gap:8px}
+ .pref-footer button{padding:9px 10px}
+ .pref-list>label,.pref-list #limitControl label{font-size:13px;gap:6px}
+ .pref-list #limitControl label{flex-basis:100%}
+ .pref-scroll .account-panel .row small{flex-basis:100%;order:2}
+ .pref-scroll .account-panel>.space{padding:12px}
+}

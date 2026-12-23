@@ -210,3 +210,15 @@ class Settings(Model):
     max_concurrent_accounts: PositiveInt = Field(2, ge=1, le=10)
     account_blacklist_ttl: int = Field(300, ge=0, le=86400)
     proxy_pool: str = ""
+
+    xianyu_wait_min: int = Field(3, strict=True, ge=3, le=3600)
+    xianyu_wait_max: int = Field(30, strict=True, ge=3, le=3600)
+    pdd_wait_min: int = Field(3, strict=True, ge=3, le=3600)
+    pdd_wait_max: int = Field(30, strict=True, ge=3, le=3600)
+
+    @model_validator(mode="after")
+    def validate_intervals(self):
+        for platform in ("xianyu", "pdd"):
+            if getattr(self, platform+"_wait_min") > getattr(self, platform+"_wait_max"):
+                raise ValueError("最短间隔不能大于最长间隔")
+        return self

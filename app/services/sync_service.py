@@ -1,4 +1,5 @@
 import asyncio
+import random
 import json
 import time
 from collections import deque
@@ -118,10 +119,12 @@ class Active:
         self.gate.set()
 
 
+
+
 class SyncManager:
     def __init__(self) -> None:
         self.active: dict[str, Active] = {}
-        self.next_pdd = {}
+        self.next_search = {}
         self.scheduler: AsyncIOScheduler | None = None
         self.account_pools: dict[str, RotationPool] = {
             p: RotationPool(name=p) for p in pricing_engine.PLATFORMS
@@ -173,14 +176,18 @@ class SyncManager:
             a.gate.clear()
         return until
 
+    def schedule_next_search(self, platform, account):
+        config = settings_service.get_settings()
+        seconds = random.randint(config[platform+"_wait_min"], config[platform+"_wait_max"])
+        self.next_search[platform, account] = time.monotonic() + seconds
+
     async def dispatch(self, a, account):
         while True:
             await a.gate.wait()
-            if not a.uses_edge or a.platform != "pdd":
+            if not a.uses_edge:
                 return
-            delay = self.next_pdd.get(account,0) - time.monotonic()
+            delay = self.next_search.get((a.platform,account),0) - time.monotonic()
             if delay <= 0:
-                self.next_pdd[account] = time.monotonic()+30
                 return
             await asyncio.sleep(delay)
 
@@ -217,6 +224,8 @@ class SyncManager:
                 pass
 
         saved_accounts = goofish.list_saved_accounts(edge.ROOT, platform)
+        if platform=="pdd" and stored_enabled is not None:
+            saved_accounts = [1]
         all_set = {1, *stored_all, *saved_accounts}
         if stored_enabled is not None:
             all_set.update(stored_enabled)
@@ -288,6 +297,10 @@ class SyncManager:
             raise ValueError("平台无效")
         all_accounts, enabled = self._read_pool_state(platform)
         next_num = max(all_accounts, default=0) + 1
+        if platform=="pdd":
+            profiles = edge.ROOT / "data" / "profiles"
+            while (profiles / f"pdd-{next_num}").exists():
+                next_num += 1
         all_accounts.append(next_num)
         self._save_pool_state(platform, all_accounts, enabled)
         return self.accounts() | {"account": next_num}
@@ -316,6 +329,9 @@ class SyncManager:
         if path.is_file():
             path.unlink()
         all_accounts, enabled = self._read_pool_state(platform)
+        flag = f"_acct_{platform}_ready" if account==2 else f"_acct_{platform}_acct_{account}"
+        with transaction() as db:
+            db.execute("DELETE FROM app_settings WHERE key=?", (flag,))
         all_accounts = [n for n in all_accounts if n != account]
         enabled = [n for n in enabled if n != account]
         self._save_pool_state(platform, all_accounts, enabled)
@@ -530,6 +546,11 @@ class SyncManager:
         a.scope["elapsed"] = elapsed
         info = a.scope | dict(workers=workers, searched=total, quotes=count, valid=valid, filtered=filtered, errors=errors)
         message = f"已搜索 {total} · 原始报价 {count} · 有效报价 {valid} · 过滤数量 {filtered}" + (f" · {errors} 次异常" if errors else "")
+        if a.platform=="pdd":
+            reasons=list(dict.fromkeys(w.get("diagnostic") or w.get("prompt") for w in workers
+                                       if w.get("diagnostic") or w.get("prompt")))
+            if reasons:
+                message+=" · "+" · ".join(reasons)
         if final=="failed":
             message += " · " + next((w["error"] for w in workers if w.get("error")), "部分模型未完成")
         if state=="paused":
@@ -554,6 +575,17 @@ class SyncManager:
             a.workers[n] = dict(account=n, state="starting", kit=None, name="", done=0, quotes=0, valid=0, filtered=0, errors=0)
             a.confirms[n] = asyncio.Event()
         self._report(key,a)
+
+        async def paced_dispatch(account, worker):
+            if a.uses_edge:
+                delay = self.next_search.get((a.platform,account),0)-time.monotonic()
+                if delay>0:
+                    worker.update(state="spacing",until=time.time()+delay)
+                    self._report(key,a)
+            await self.dispatch(a,account)
+            if worker["state"]=="spacing":
+                worker.pop("until",None)
+                worker.update(state="running")
 
         async def worker(initial_account):
             current_acct = initial_account
@@ -598,9 +630,7 @@ class SyncManager:
                             client = await stack.enter_async_context(httpx.AsyncClient(timeout=15))
                         failures = 0
                         while queue or retry is not None:
-                            if a.uses_edge and w["done"]:
-                                await edge.delay()
-                            await self.dispatch(a, current_acct)
+                            await paced_dispatch(current_acct,w)
                             if (not queue and retry is None) or a.cancel.is_set():
                                 break
                             kit = retry if retry is not None else queue.popleft()
@@ -615,21 +645,22 @@ class SyncManager:
                                 options = catalog_service.search_terms(kit,a.platform) if "slug" in kit else [""]
                                 for term in options[:(2 if a.platform=="pdd" else 3)]:
                                     if terms:
-                                        if a.uses_edge:
-                                            await edge.delay()
-                                        else:
+                                        if not a.uses_edge:
                                             await asyncio.sleep(1)
-                                        await self.dispatch(a,current_acct)
+                                        await paced_dispatch(current_acct,w)
                                         if a.cancel.is_set():
                                             raise asyncio.CancelledError
                                     terms.append(term)
-                                    w.update(keyword=term, level=len(terms))
+                                    w.update(keyword=term, level=len(terms), state="running")
                                     self._report(key,a)
                                     if a.uses_edge:
                                         build = catalog_service.build_xianyu_url if a.platform=="xianyu" else catalog_service.build_pdd_url
                                         url = build(term,kit["id"]) if term else kit[a.platform+"_url"]
-                                        found = await edge.collect(
-                                            page, url, verify, a.confirms[current_acct], a.cancel)
+                                        try:
+                                            found = await edge.collect(
+                                                page, url, verify, a.confirms[current_acct], a.cancel)
+                                        finally:
+                                            self.schedule_next_search(a.platform, current_acct)
                                     else:
                                         query = kit | {"search_keyword_"+a.platform:term}
                                         if source=="pdd_ddk":
@@ -651,7 +682,13 @@ class SyncManager:
                                         in_flight = None
                                         await cool(self.hold(a, 600, current_acct), "连续三次无结果，请检查搜索页")
                                         continue
+                            except edge.pdd_monitor.SearchError as exc:
+                                queue.appendleft(kit)
+                                in_flight = None
+                                w.update(state="failed",error=str(exc),errors=w["errors"]+1,kit=None,name="")
+                                return
                             except edge.PlatformBusy as exc:
+                                w["diagnostic"] = exc.reason
                                 retry = kit
                                 in_flight = None
                                 empty_streak = 0
@@ -660,7 +697,7 @@ class SyncManager:
                                     w.update(state="idle")
                                     self._report(key, a)
                                 else:
-                                    await cool(self.hold(a, exc.seconds, current_acct), "业务繁忙")
+                                    await cool(self.hold(a, exc.seconds, current_acct), exc.reason)
                                 continue
                             except (goofish.LoginRequiredError, goofish.RiskControlError) as exc:
                                 queue.appendleft(kit)

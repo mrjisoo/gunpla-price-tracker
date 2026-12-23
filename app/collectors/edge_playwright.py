@@ -8,11 +8,13 @@ from urllib.parse import unquote, urlsplit
 from playwright.async_api import Error, Page, TimeoutError as PlaywrightTimeoutError, async_playwright
 
 from ..db import ROOT
-from . import goofish_monitor as goofish
+from . import goofish_monitor as goofish, pdd_monitor
 
 BUSY = re.compile(r"(?:当前|系统|业务|服务|网络)(?:太|较|异常|正)?繁忙|请求过于频繁|操作太频繁|访问过于频繁|请稍后再试")
+
 class PlatformBusy(Exception):
-    def __init__(self, seconds=600, platform_wide=False):
+    def __init__(self, seconds=600, platform_wide=False, reason="业务繁忙"):
+        self.reason = reason
         self.platform_wide = platform_wide
         self.seconds = max(seconds,600)
         super().__init__("平台繁忙，已暂停派发")
@@ -174,6 +176,8 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
         ctx = getattr(page, "context", None)
         if callable(getattr(ctx, "on", None)):
             ctx.on("close", lambda *_: closed.set())
+    if expected=="pdd" and isinstance(page, Page):
+        return await pdd_monitor.collect(page,url,on_waiting_human,resume_event,cancel_event,closed)
     try:
         response = await page.goto(url, wait_until="domcontentloaded", timeout=20000)
         if expected=="pdd" and getattr(response, "status", None) in (429,503):

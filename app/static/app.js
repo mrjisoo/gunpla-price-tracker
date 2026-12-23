@@ -12,6 +12,7 @@ const editions = {regular:'通贩'}
 const metrics = {mainstream:'主流价',low_cluster:'低位均价',min:'最低价'}
 const grades = {RG:'RG',MG:'MG',PG:'PG'}
 const icons = {
+  person:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2z',
   plug:'M9 3v5m6-5v5M5 8h14m-12 0v4a5 5 0 0010 0V8m-5 9v5',
   sync:'M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0116-1l1 2M3 14l1 2a8.5 8.5 0 0016-1',
   gear:'M19.67 8.82L20.05 9.99L22.27 10.37L22.27 13.63L20.05 14.01L19.67 15.18L19.11 16.27L20.41 18.11L18.11 20.41L16.27 19.11L15.18 19.67L14.01 20.05L13.63 22.27L10.37 22.27L9.99 20.05L8.82 19.67L7.73 19.11L5.89 20.41L3.59 18.11L4.89 16.27L4.33 15.18L3.95 14.01L1.73 13.63L1.73 10.37L3.95 9.99L4.33 8.82L4.89 7.73L3.59 5.89L5.89 3.59L7.73 4.89L8.82 4.33L9.99 3.95L10.37 1.73L13.63 1.73L14.01 3.95L15.18 4.33L16.27 4.89L18.11 3.59L20.41 5.89L19.11 7.73Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
@@ -218,6 +219,7 @@ async function refresh() {
   const data=await api('/api/overview')
   if(id!==refreshId)return
   overview=data
+  if($("#prefRate"))$("#prefRate").textContent="100 日元 ≈ "+fixed(data.fx.suan_rate)+" 元"
   summary()
   await list(false)
 }
@@ -434,11 +436,136 @@ function quoteTransfer(){
     <small>导出通贩模型的历史报价。导入 CSV 或 JSON 时跳过重复记录，按当前规则重新核验。</small>
     <p role="status" id="transferResult"></p></article>`
 }
+const pddName=n=>localStorage.getItem('pddNote.'+n)||''
+function pddProgress(jobs){
+  const job=jobs.find(j=>active(j)&&j.current_platform==='pdd'&&j.scope.workers)
+  for(const el of document.querySelectorAll('[data-pdd-progress]')){
+    const worker=job?.scope.workers.find(w=>w.account===Number(el.dataset.pddProgress))
+    el.textContent=worker?`已搜索 ${worker.done} 款 · 有效报价 ${worker.valid} 条 · ${worker.state==='cooling'?'冷却中':worker.state==='verify'?'等待验证':job.status==='paused'?'已暂停':worker.state==='spacing'?'等待下一次搜索':worker.name||'等待分派'}`:''
+  }
+}
+let pendingLimit=null
+modal.addEventListener('close',()=>{pendingLimit=null})
+function limitControl(saved){
+  return `<div class="full" id="limitControl"><div class="row">
+    ${number('max_concurrent_accounts','最大并发账号数',pendingLimit??saved,'required min="1" max="10" step="1"')}
+    ${btn('saveLimit','保存并发上限','','primary')}</div>
+    <small role="status">${pendingLimit===null?'当前上限 '+Number(saved)+' 个 · 两个平台分别应用，新任务生效':'尚未保存 · 当前上限 '+Number(saved)+' 个'}</small></div>`
+}
+document.addEventListener('input',e=>{
+  if(e.target.name!=='max_concurrent_accounts')return
+  pendingLimit=e.target.value
+  $('#limitControl small').textContent='尚未保存 · 请输入 1 至 10 的整数'
+})
+async function saveLimit(){
+  const input=$('#limitControl input'), status=$('#limitControl small')
+  if(!input.reportValidity())return
+  const limit=input.valueAsNumber
+  status.textContent='正在保存…'
+  try{
+    await api('/api/settings','PUT',{max_concurrent_accounts:limit})
+    const saved=await api('/api/settings')
+    if(saved.max_concurrent_accounts!==limit)throw Error('服务器回读不一致，请重新保存')
+    if(input.valueAsNumber===limit){
+      pendingLimit=null
+      status.textContent=`已保存 · 每个平台最多 ${limit} 个账号，新任务生效`
+    }
+    toast('并发上限已保存，新任务生效')
+  }catch(err){
+    status.textContent=err.message
+    throw err
+  }
+}
+async function pddPool(){
+  const [{pdd},config]=await Promise.all([api('/api/sync/accounts'),api('/api/settings')])
+  show('拼多多账号池',`<article id="pddPool"><div class="row">
+    <b class="grow">已启用 ${pdd.enabled_accounts.length} / ${pdd.all_accounts.length} 个账号</b>
+    ${btn('addAcct','＋ 新增账号','pdd','primary')}</div>
+    <p>每个账号使用独立浏览器和计时器。新增账号登录后自动启用，下一轮任务生效。</p>${limitControl(config.max_concurrent_accounts)}</article>
+    ${pdd.all_accounts.map(n=>{
+      const enabled=pdd.enabled_accounts.includes(n),state=pdd.states[n]
+      return `<article><div class="row"><b>账号 ${Number(n)} ${h(pddName(n))}</b>${tag(enabled?'已启用':'已停用',enabled?'green':'')}
+        <small class="grow">${state?.has_auth?'登录信息已保存 · '+time(state.updated_at):'待登录'}</small></div>
+        <p data-pdd-progress="${Number(n)}"></p><div class="row">
+        ${btn('login',state?.has_auth?'重新登录':'登录','pdd:'+n)}
+        ${btn('pddNote','本机备注',n)}
+        ${btn('toggleAcct',enabled?'停用':'启用','pdd:'+n+':'+Number(!enabled))}
+        ${n>1?btn('removeAcct','移除','pdd:'+n,'red'):''}</div></article>`
+    }).join('')}${btn('sync','返回更新报价')}`)
+  pddProgress(lastJobs)
+}
+const refreshPool=()=>$('#pddPool')?pddPool():settings('accounts')
+const prefSections={
+  schedule:['采集计划','sync','#087df5'],
+  accounts:['平台账号','person','#5856d6'],
+  workers:['并发与代理','bars','#ed8518'],
+  pricing:['价格规则','tag','#21a568'],
+  data:['汇率与数据','box','#66788e']
+}
+function openPref(id){
+  for(const group of modal.querySelectorAll('[data-pref]'))group.hidden=group.dataset.pref!==id
+  for(const b of modal.querySelectorAll('.pref-nav button'))b.setAttribute('aria-current',String(b.dataset.v===id))
+  $('#prefTitle').textContent=prefSections[id][0]
+  $('[name=prefMenu]').value=id
+  $('.pref-footer').hidden=['accounts','data'].includes(id)
+  $('.pref-scroll').scrollTop=0
+}
 async function settings(focus) {
   const s=await api('/api/settings')
   const accounts=await api('/api/sync/accounts')
-  const stateText=(st)=>st?.exists?`已存 ${st.cookie_count} 条 Cookie（含 ${st.session_cookie_count} 条会话）`:'未存快照'
-  show('设置',`<article><h3>采集与数据源</h3><div class="row">
+  const stateText=st=>st?.has_auth?'已保存登录信息':'待登录'
+  show('设置',`<div class="pref-layout">
+    <nav class="pref-nav" aria-label="设置分类">
+      ${Object.entries(prefSections).map(([id,[name,glyph,color]])=>`<button type="button" data-a="prefSection" data-v="${id}"><span style="background:${color}">${icon(glyph)}</span>${name}</button>`).join('')}
+    </nav>
+    <div class="pref-main">
+    <div class="pref-heading"><h3 id="prefTitle"></h3>
+      ${select('prefMenu',Object.fromEntries(Object.entries(prefSections).map(([id,[name]])=>[id,name])),'schedule','设置分类')}
+    </div>
+    <div class="pref-scroll">
+    <form id="settings">
+      <section data-pref="schedule">
+        <h4>自动采集</h4>
+        <article class="pref-list">
+          ${field('schedule_time','每日更新时间',s.schedule_time,'time','required')}
+          ${check('daily_edge_enabled','定时打开浏览器采集关注模型',s.daily_edge_enabled)}
+          ${check('auto_sync_on_open','每天首次打开时补抓闲鱼报价',s.auto_sync_on_open)}
+        </article>
+        <p>按北京时间执行。首次打开时仅补抓当天尚未更新的关注模型。</p>
+        <h4>随机搜索间隔</h4>
+        <article class="pref-list">
+          ${Object.entries(platform).map(([p,label])=>`<div class="pref-range"><span>${label}</span>
+            ${['min','max'].map(bound=>{
+              const key=p+'_wait_'+bound
+              return `<input type="number" name="${key}" aria-label="${label}${bound==='min'?'最短':'最长'}间隔（秒）" value="${Number(s[key])}" required min="3" max="3600" step="1">`
+            }).join('<small>至</small>')}<small>秒</small></div>`).join('')}
+          <div class="row"><small id="intervalStatus" class="grow" role="status">可设置 3～3600 秒</small>${btn('saveIntervals','保存搜索间隔','','flat')}</div>
+        </article>
+        <p>每个账号独立计时，补搜也会等待。上下限相同即为固定间隔。</p>
+      </section>
+      <section data-pref="workers" hidden>
+        <h4>任务分派</h4><article class="pref-list">
+    ${choice('account_rotation_mode','账号轮换模式',{on_failure:'失败时切换',round_robin:'轮询分配',random:'随机分配',parallel:'并行采集'},s.account_rotation_mode||'on_failure')}
+    ${limitControl(s.max_concurrent_accounts)}
+    ${number('account_blacklist_ttl','失败冷却时间 (秒)',s.account_blacklist_ttl??300,'required min="0" max="86400" step="1"')}
+    ${area('proxy_pool','代理池 · 逗号或换行分隔（如 http://127.0.0.1:7890），留空直连',s.proxy_pool||'','rows="2"')}
+        </article>
+      </section>
+      <section data-pref="pricing" hidden>
+        <h4>参考价与好价</h4><article class="pref-list">
+    ${choice('default_metric','默认指标',metrics,s.default_metric)}
+    ${choice('buy_threshold_mode','好价门槛',{fx_rate:'按汇率',custom:'自定义目标算'},s.buy_threshold_mode)}
+    ${number('global_target_suan','全局目标算（单款优先）',s.global_target_suan)}
+    ${number('low_cluster_band_pct','低价带宽 (%)',s.low_cluster_band_pct,'required min="0" step="any"')}
+    ${number('low_cluster_max_k','低位样本上限',s.low_cluster_max_k,'required min="1"')}
+        </article><h4>样本过滤</h4><article class="pref-list">
+    ${check('bait_guard_enabled','排除孤立引流低价',s.bait_guard_enabled)}
+    ${number('bait_ratio','最低价 / 次低价阈值 (0~1)',s.bait_ratio,'required min=".001" max=".999" step="any"')}
+    ${area('blacklist_keywords','黑名单关键词 · 逗号或换行分隔',s.blacklist_keywords.join(', '))}
+        </article>${btn('algo','查看定价规则','','flat')}
+      </section>
+    </form>
+    <section data-pref="accounts" hidden>
   <div class="account-panel">${Object.entries(platform).map(([p,label])=>{
     const info=accounts[p]
     const all=info.all_accounts||[1]
@@ -448,12 +575,12 @@ async function settings(focus) {
       const isEnabled=enabledSet.has(n)
       const cool=bl[n]
       const coolBadge=cool?`<span class="tag red">冷却 ${Number(cool.remaining_seconds)}s</span>${btn('clearBlacklist','解除冷却',p+':'+n)}`:''
-      return `<div class="row"><b>账号 ${Number(n)}</b><small class="grow">${h(stateText(info.states?.[n]))}</small>${coolBadge}${btn('login',info.states?.[n]?.exists?'重登':'登录',p+':'+n)}${btn('toggleAcct',isEnabled?'已启用':'启用',p+':'+n+':'+Number(!isEnabled),isEnabled?'active':'')}${n>1?btn('removeAcct','移除',p+':'+n,'red'):''}</div>`
+      return `<div class="row"><b>账号 ${Number(n)}</b>${isEnabled?tag("已启用","green"):""}<small class="grow">${h(stateText(info.states?.[n]))}</small>${coolBadge}${btn('login',info.states?.[n]?.exists?'重登':'登录',p+':'+n)}${btn('toggleAcct',isEnabled?'停用':'启用',p+':'+n+':'+Number(!isEnabled),isEnabled?'flat':'')}${n>1?btn('removeAcct','移除',p+':'+n,'red'):''}</div>`
     }).join('')
-    return `<div class="space"><div class="row"><b>${label}</b><small class="grow">已启用 ${enabledSet.size} / 共 ${all.length} 个账号</small>${btn('addAcct','+ 新增账号',p)}</div>${rows}</div>`
+    return `<div class="space"><div class="row"><b>${label}</b>${p==='pdd'?btn('pddPool','拼多多账号池'):''}<small class="grow">已启用 ${enabledSet.size} / 共 ${all.length} 个账号</small>${btn('addAcct','+ 新增账号',p)}</div>${rows}</div>`
   }).join('')}
-    <p>已有任务沿用启动时的账号配置，暂停后继续也不会改变。可新增多个独立账号，启用后按下方轮换策略参与采集；触发登录失效或风控时会自动冷却并切换其他可用账号。API 采集不使用浏览器账号。</p>
-    <details class="minor-entry space"><summary>导入登录态 JSON（兼容 ai-goofish-monitor 扩展快照 / Linux 无头部署）</summary>
+    <p>账号变更从下一轮采集开始生效。</p>
+    <details class="minor-entry space"><summary>导入登录状态（JSON）</summary>
     <form id="loginState" class="grid space">
       ${choice('platform','平台',platform,'xianyu')}
       ${number('account','账号编号','1','min="1" step="1" required')}
@@ -461,41 +588,34 @@ async function settings(focus) {
       ${area('content','粘贴登录态 JSON（支持 Playwright storage_state 或 ai-goofish-monitor 扩展导出快照）','','required rows="5"')}
       <div class="row full">${submit('导入登录态')}${btn('clearLoginState','清除所选快照','','red')}</div>
     </form></details></div>
-  ${btn('guide','采集插件指南')}${btn('algo','定价规则')}${btn('refresh','刷新汇率')}</div></article><article><h3>手动汇率覆盖</h3><form id="fx" class="row">
-    ${number('suan_rate','每 100 JPY 折合人民币 (算)',s.manual_fx_rate?Number((s.manual_fx_rate*100).toFixed(5)):'','required min=".001" step="any"')}
+
+      ${btn('guide','采集插件指南','','flat')}
+    </section>
+    <section data-pref="data" hidden>
+      <article><h3>汇率管理</h3>
+        <div class="row"><b id="prefRate" class="grow">100 日元 ≈ ${fixed(overview?.fx?.suan_rate)} 元</b>${btn('refresh','刷新汇率','','flat')}</div>
+<form id="fx" class="row">
+    ${number('suan_rate','手动汇率（元 / 100 日元）',s.manual_fx_rate?Number((s.manual_fx_rate*100).toFixed(5)):'','required min=".001" step="any"')}
     ${submit('应用覆盖')}${btn('clearFx','清除覆盖')}</form></article>
-  ${quoteTransfer()}
-  <form id="settings"><article class="grid">
-    ${field('schedule_time','每日更新时间',s.schedule_time,'time','required')}
-    ${choice('default_metric','默认指标',metrics,s.default_metric)}
-    ${choice('buy_threshold_mode','好价门槛',{fx_rate:'按汇率',custom:'自定义目标算'},s.buy_threshold_mode)}
-    <div class="full">${check('auto_sync_on_open','每日首次打开网页时自动抓取闲鱼（仅补抓今日未更新的关注清单）',s.auto_sync_on_open)}</div>
-    <div class="full">${check('daily_edge_enabled','每日定时同步时自动运行 Chrome 抓价（关注清单，未配置 API 的平台）',s.daily_edge_enabled)}</div>
-    ${number('global_target_suan','全局目标算（单款优先）',s.global_target_suan)}
-    ${number('low_cluster_band_pct','低价带宽 (%)',s.low_cluster_band_pct,'required min="0" step="any"')}
-    ${number('low_cluster_max_k','低位样本上限',s.low_cluster_max_k,'required min="1"')}
-    ${check('bait_guard_enabled','排除孤立引流低价',s.bait_guard_enabled)}
-    ${number('bait_ratio','最低价 / 次低价阈值 (0~1)',s.bait_ratio,'required min=".001" max=".999" step="any"')}
-    ${area('blacklist_keywords','黑名单关键词 · 逗号或换行分隔',s.blacklist_keywords.join(', '))}
-    <h3 class="full">多账号轮换与代理池</h3>
-    ${choice('account_rotation_mode','账号轮换模式',{on_failure:'失败时切换',round_robin:'轮询分配',random:'随机分配',parallel:'并行采集'},s.account_rotation_mode||'on_failure')}
-    ${number('max_concurrent_accounts','最大并发账号数',s.max_concurrent_accounts??2,'required min="1" max="10" step="1"')}
-    ${number('account_blacklist_ttl','失败冷却时间 (秒)',s.account_blacklist_ttl??300,'required min="0" max="86400" step="1"')}
-    ${area('proxy_pool','代理池 · 逗号或换行分隔（如 http://127.0.0.1:7890），留空直连',s.proxy_pool||'','rows="2"')}
-    <h3 class="full" id="apiConfig">双平台静默 API（万邦 Onebound 等 · 可选，配置后后台免弹窗抓闲鱼+拼多多）</h3>
-    ${field('third_party_api_base','接口地址',s.third_party_api_base||'https://api-gw.onebound.cn','url')}
-    ${field('third_party_api_key','API Key',s.third_party_api_key)}
-    ${field('third_party_api_secret','API Secret · '+(s.third_party_api_secret_configured?'已配置，留空保留':'未配置'),'','password','autocomplete="new-password"')}
-    ${check('clear_third_party_api_secret','清除万邦密钥')}
-    <h3 class="full">多多进宝 · 可选</h3>
-    ${field('pdd_client_id','Client ID',s.pdd_client_id)}${field('pdd_pid','PID',s.pdd_pid)}
-    ${field('pdd_client_secret','Client Secret · '+(s.pdd_client_secret_configured?'已配置，留空保留':'未配置'),'','password','autocomplete="new-password"')}
-    ${check('clear_pdd_client_secret','清除密钥')}
-    <div class="row full">${submit('保存设置')}<button value="all">保存并全量重新聚合</button></div>
-  </article></form><article><h3>演示数据</h3><p>模拟报价参与统计，清空时仅删除演示样本。</p>
-  ${btn('load','加载 30 天演示数据')} ${btn('clear','清空演示数据','','red')}</article>`)
+
+      ${quoteTransfer()}
+      <article><h3>演示数据</h3><p>模拟报价参与统计，清空时仅删除演示样本。</p>
+  ${btn('load','加载 30 天演示数据')} ${btn('clear','清空演示数据','','red')}</article>
+    </section>
+    </div>
+    <div class="pref-footer">
+      <button form="settings" value="all" type="submit">保存并全量重新聚合</button>
+      <button form="settings" class="primary" type="submit">保存设置</button>
+    </div>
+    </div>
+  </div>`)
+  $('[name=prefMenu]').onchange=e=>openPref(e.target.value)
+  $('#settings').addEventListener('invalid',e=>{
+    const group=e.target.closest('[data-pref]')
+    if(group?.hidden&&!$('#settings').querySelector('[data-pref]:not([hidden]) :invalid'))openPref(group.dataset.pref)
+  },true)
+  openPref(focus==='override'?'data':focus==='accounts'?'accounts':'schedule')
   if(focus==='override')$('#fx input').focus()
-  if(focus==='api')$('#apiConfig').scrollIntoView({block:'center'})
 }
 async function sync() {
   const accounts=await api('/api/sync/accounts')
@@ -503,8 +623,8 @@ async function sync() {
   const bothBusy=accounts.xianyu.busy&&accounts.pdd.busy
   const unpricedCount=Math.max(0,(overview?.total_kits??0)-(overview?.priced_kits??0))
   const defaultScope=overview?.watchlist_count?'watchlist':'missing_today'
-  show('手动更新与独立抓价',`<article><h3>闲鱼 / 拼多多独立自动抓价</h3>
-    <p>勾选两个平台可同时采集。每个账号独立使用 Chrome，遇到验证时仅该账号等待。可在设置中添加账号。拼多多每个账号独立间隔 30 秒，遇忙或连续三次无结果时该账号暂停。服务器限流时整个平台暂停。</p>
+  show('手动更新与独立抓价',`<article><div class="row"><h3 class="grow">闲鱼 / 拼多多独立自动抓价</h3>${btn('pddPool','拼多多账号池 · '+accounts.pdd.enabled_accounts.length+'/'+accounts.pdd.all_accounts.length)}</div>
+    <p>勾选两个平台可同时采集。每个账号独立使用 Chrome，遇到验证时仅该账号等待。可在设置中添加账号。两个平台按设置中的随机搜索间隔独立等待，补搜同样限速。拼多多遇忙或连续三次无结果时暂停该账号。服务器限流时整个平台暂停。</p>
     <form id="auto" class="row">
     ${select('scope',{
       watchlist:`关注清单 (当前 ${overview?.watchlist_count??0} 款)`,
@@ -559,9 +679,9 @@ function forecast(jobs) {
 }
 const workerRows=j=>(j.scope.workers||[]).map(w=>{
   const left=Math.ceil((w.until||0)-Date.now()/1000)
-  const state={cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
+  const state={spacing:j.status==='paused'?'已暂停':'下次搜索 · '+Math.max(0,left)+' 秒',cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
   const label=j.scope.source==='edge_playwright'?'账号 '+w.account:'API'
-  return `<div class="row worker"><b>${label}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes} · 有效报价 ${w.valid??"—"} · 过滤数量 ${w.filtered??"—"}</small>
+  return `<div class="row worker"><b>${label}${j.current_platform==='pdd'?' '+h(pddName(w.account)):''}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes} · 有效报价 ${w.valid??"—"} · 过滤数量 ${w.filtered??"—"}</small>
     <span class="grow">${h(w.state==='failed'||w.state==='rotated'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}${w.kit&&w.keyword?' · 第 '+Number(w.level)+' 轮 · '+h(w.keyword):''}</span>
     ${w.state==='cooling'&&left<=0&&active(j)&&j.status!=='paused'?btn('verified','继续账号 '+w.account,j.id+':'+w.account,'primary'):''}
     ${w.state==='verify'&&active(j)?btn('verified','账号 '+w.account+' 已完成验证',j.id+':'+w.account,'primary'):''}</div>`
@@ -594,6 +714,7 @@ async function poll() {
       <td>${jobLabel(j)}</td><td>${progress(j)}<small>${h(j.current_kit_name)} ${h(platform[j.current_platform])}</small></td><td>${j.scope.workers?`<strong>${forecast([j])}</strong><br>`:''}${h(j.message?.replaceAll('Edge','Chrome'))}</td><td>${time(j.started_at)}<small>${time(j.finished_at)}</small></td><td>${jobActions(j)}${active(j)?workerRows(j):''}</td></tr>`))
     const done=jobs.filter(j=>!active(j)&&lastJobs.some(old=>old.id===j.id&&active(old)))
     lastJobs=jobs
+    pddProgress(jobs)
     const advanced=current.some(j=>j.processed_items>(lastProcessed.get(j.id)??0))
     if(advanced||done.length)await reloadData()
     lastProcessed.clear()
@@ -624,6 +745,22 @@ function download() {
   a.click()
   setTimeout(()=>URL.revokeObjectURL(a.href),1000)
   toast('已生成模板，请替换示例报价')
+}
+function intervalValues(form){
+  const values={}
+  for(const [p,label] of Object.entries(platform)){
+    const min=form.elements[p+'_wait_min'],max=form.elements[p+'_wait_max']
+    if(!min.reportValidity()||!max.reportValidity())return
+    if(min.valueAsNumber>max.valueAsNumber){
+      openPref('schedule')
+      min.focus()
+      $('#intervalStatus').textContent=label+'最短间隔不能大于最长间隔'
+      return
+    }
+    values[min.name]=min.valueAsNumber
+    values[max.name]=max.valueAsNumber
+  }
+  return values
 }
 async function action(a,v,b) {
   switch(a) {
@@ -665,6 +802,7 @@ async function action(a,v,b) {
       toast('正在获取汇率…')
       const fx=await post('/api/fx/refresh')
       await refresh()
+      if($('#prefRate'))$('#prefRate').textContent='100 日元 ≈ '+fixed(fx.suan_rate)+' 元'
       return toast(fx.source==='manual'?'当前使用手动覆盖':fx.source==='fallback'?'实时汇率不可用，使用默认值':'当前汇率 '+fixed(fx.suan_rate)+' 算')
     }
     case 'algo':return algoInfo()
@@ -698,29 +836,52 @@ async function action(a,v,b) {
       b.textContent=a[p].second?'双账号已启用':'启用双账号'
       return toast('下次采集使用'+(a[p].second?'两个账号':'账号 1'))
     }
+    case 'prefSection':return openPref(v)
+    case 'saveIntervals':{
+      const vals=intervalValues(b.form)
+      if(!vals)return
+      const status=$('#intervalStatus')
+      status.textContent='正在保存…'
+      try{
+        await api('/api/settings','PUT',vals)
+        const saved=await api('/api/settings')
+        if(Object.keys(vals).some(k=>vals[k]!==saved[k]))throw Error('间隔未保存，请重试')
+        status.textContent='已保存 · 下一次生成倒计时起生效'
+      }catch(err){status.textContent=err.message;throw err}
+      return
+    }
+    case 'saveLimit':return saveLimit()
+    case 'pddPool':return pddPool()
+    case 'pddNote':{
+      const note=prompt('本机备注（最多 20 字）',pddName(v))
+      if(note===null)return
+      localStorage.setItem('pddNote.'+v,Array.from(note.trim()).slice(0,20).join(''))
+      return pddPool()
+    }
     case 'addAcct':{
       const res=await post('/api/sync/account-pool',{platform:v,action:'add'})
-      await settings()
+      await refreshPool()
       return toast(`已新增${platform[v]}账号 ${res.account}，请登录或导入登录态`)
     }
     case 'toggleAcct':{
       const [p,acct,on]=v.split(':')
       const enabled=on==='1'
       await post('/api/sync/account-pool',{platform:p,action:'toggle',account:Number(acct),enabled})
-      await settings()
+      await refreshPool()
       return toast(`${platform[p]}账号 ${acct} 已${enabled?'启用':'停用'}`)
     }
     case 'removeAcct':{
       const [p,acct]=v.split(':')
       if(!confirm(`移除${platform[p]}账号 ${acct} 及其登录态快照？`))return
       await post('/api/sync/account-pool',{platform:p,action:'remove',account:Number(acct)})
-      await settings()
+      if(p==='pdd')localStorage.removeItem('pddNote.'+acct)
+      await refreshPool()
       return toast(`已移除${platform[p]}账号 ${acct}`)
     }
     case 'clearBlacklist':{
       const [p,acct]=v.split(':')
       await post('/api/sync/account-pool',{platform:p,action:'clear_blacklist',account:acct?Number(acct):null})
-      await settings()
+      await settings('accounts')
       return toast(`已解除${platform[p]}${acct?'账号 '+acct:'全部账号'}冷却`)
     }
     case 'login':{
@@ -733,7 +894,7 @@ async function action(a,v,b) {
       if(!form)return
       const p=form.elements.platform.value,acct=form.elements.account.value
       await api('/api/sync/login-state'+'?platform='+encodeURIComponent(p)+'&account='+encodeURIComponent(acct),'DELETE')
-      await settings()
+      await settings('accounts')
       return toast(`已清除${platform[p]}账号 ${acct} 的登录态快照`)
     }
     case 'autoWatch':return auto({scope:'watchlist'},['xianyu'],'已开始自动抓取关注清单闲鱼价格')
@@ -840,8 +1001,11 @@ async function save(form,button) {
       await refresh()
       return toast('汇率覆盖已生效')
     case 'settings':
+      if(!intervalValues(form))return
       data.blacklist_keywords=words(data.blacklist_keywords)
-      await api('/api/settings','PUT',data)
+      const savedSettings=await api('/api/settings','PUT',data)
+      if(savedSettings.max_concurrent_accounts!==data.max_concurrent_accounts)throw Error('并发上限未保存')
+      pendingLimit=null
       query.metric=data.default_metric
       if(button.value==='all'){
         toast('设置已保存，正在全量重新聚合…')
@@ -857,7 +1021,7 @@ async function save(form,button) {
         content:data.content
       })
       form.reset()
-      await settings()
+      await settings('accounts')
       return toast(`已导入 ${res.cookie_count} 条 Cookie（含 ${res.session_cookie_count} 条会话 Cookie）`)
     }
   }
