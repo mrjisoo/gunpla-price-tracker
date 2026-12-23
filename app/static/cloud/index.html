@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>高达胶价雷达</title>
 <link rel="icon" href="/static/antenna.svg">
-<link rel="stylesheet" href="/static/styles.css?v=center2">
+<link rel="stylesheet" href="/static/styles.css?v=dualprice2">
 <script defer src="/static/vendor/echarts.min.js"></script>
-<script type="module" src="/static/app.js?v=center3"></script>
+<script type="module" src="/static/app.js?v=quotedays1"></script>
 </head>
 <body data-role="cloud">
 <header><div class="wrap row">
@@ -15,7 +15,7 @@
 <nav class="row"><button data-a="theme" aria-label="切换主题"></button><button id="cloudAccount" data-a="cloudAccount" data-icon="person">登录 / 注册</button></nav></div></header>
 <main class="wrap">
 <div class="hero"><div class="eyebrow">GUNPLA &nbsp; / &nbsp; PRICE TRACKER</div><h2>价格监控 <span id="preview" hidden>含演示报价</span></h2>
-<div id="rate"></div><button class="primary" data-a="cloudRefresh" data-icon="sync">刷新行情</button></div>
+<div id="rate"></div></div>
 <div id="cards"></div>
 
 <div id="jobs"></div>
@@ -29,7 +29,7 @@
 <div class="row toolbar"><div id="grades" class="row grow"></div>
 <select id="sort" aria-label="排序"><option value="suan_asc">几算从低到高</option><option value="suan_delta_asc">低于汇率最多</option><option value="price_asc">价格从低到高</option><option value="drop_7d_desc">7日跌幅最大</option><option value="msrp_desc">发售价从高到低</option><option value="code_asc">按编号</option></select><button id="filterBtn" aria-expanded="false" data-a="filters"><svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>筛选</button></div>
 <div class="row controls" id="filters" hidden></div>
-<div id="gallery" hidden></div><div id="tableView" class="scroll" hidden><table class="market"><thead><tr><th>关注</th><th>模型名称</th><th>版本</th><th>税前定价</th><th>汇率折算</th><th id="best">最优报价</th><th>7 日趋势</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<div id="gallery" hidden></div><div id="tableView" class="scroll" hidden><table class="market"><thead><tr><th>关注</th><th>模型名称</th><th>版本</th><th>税前定价</th><th>汇率折算</th><th id="best">综合报价</th><th>7 日趋势</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 <footer class="row" id="pages"></footer>
 </section>
 </main>

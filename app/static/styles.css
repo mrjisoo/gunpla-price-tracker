@@ -573,10 +573,21 @@ nav button{padding:6px}
 .tile-data .star{padding:2px}
 .tile-data .name{justify-content:start;white-space:normal;overflow-wrap:anywhere;line-height:1.45}
 .tile-data small{font-size:12px}
-.tile-quote{border-top:1px solid var(--line);margin-top:auto;padding-top:9px;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-.tile-quote b{font-size:19px}
-.tile-quote b~small{display:none}
-.tile-quote button{color:var(--cyan);margin-left:auto;padding:3px 0}
+.tile-quote{border-top:1px solid var(--line);margin-top:auto;padding-top:9px;display:grid;gap:7px;min-width:0}
+.tile-total-label,.tile-total-amount{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.tile-total-label small{font-weight:600}
+.tile-total-label button{color:var(--cyan);margin-left:auto;padding:0;min-height:20px;font-size:12px}
+.tile-total-amount{align-items:baseline}
+.tile-total-amount b{font-size:21px;line-height:1.25}
+.tile-total-amount>small{white-space:nowrap}
+.tile-platforms{display:grid;gap:3px;color:var(--dim);font-size:12px;line-height:1.45;min-width:0}
+.tile-platform{min-width:0;overflow-wrap:anywhere}
+.tile-platform-name{font-weight:600;margin-right:5px}
+.tile-platform strong{font-weight:500}
+.tile-platform-metric{display:inline-block;max-width:100%}
+.tile-platform.selected .tile-platform-name{color:var(--cyan)}
+.tile-platform-name .tag{margin-left:4px}
+.tile-missing{font-size:12px;color:var(--dim);font-weight:500}
 .cover-detail{height:265px;aspect-ratio:auto;border-radius:14px;margin-bottom:14px}
 .cover-detail .art img{object-fit:contain;width:100%;object-position:center}
 .cover-detail a{position:absolute;bottom:5px;right:5px;color:white;background:#0b1426bf;padding:4px 9px;font-size:11px;border-radius:8px}
@@ -587,8 +598,10 @@ nav button{padding:6px}
 .tile-data .tag{font-size:10px;padding:2px 4px}
 .tile-data .edition:before{display:none}
 .tile-data small{font-size:10px}
-.tile-quote b{font-size:15px}
-.tile-quote b~button{display:none}
+.tile-total-amount b{font-size:17px}
+.tile-total-label button{font-size:10px}
+.tile-platforms{font-size:10px;gap:3px}
+.tile-missing{font-size:10px}
 .tile-data .star{font-size:17px}
 .tile-data .row{gap:2px}
 .layout-switch button{padding:6px}

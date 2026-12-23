@@ -72,20 +72,54 @@ const query = {grade:'all',edition_type:'regular',platform:'all',metric:'mainstr
 let overview, kits=[], page=1, revision=0, searchTimer
 const pageSize=50
 
+// Compare the generated markup, since images and controls can modify the live DOM.
+const renderedMarkup = new WeakMap()
+function patchHTML(element, markup) {
+  if (renderedMarkup.get(element) === markup) return
+  element.innerHTML = markup
+  renderedMarkup.set(element, markup)
+}
+
+// Reconcile visible models by ID, retaining nodes and loaded images across refreshes.
+function renderModels(container, models, tagName, update, empty) {
+  const existing = new Map(Array.from(container.children, node => [node.dataset.modelId, node]))
+  if (!models.length) {
+    if (container.children.length !== 1 || container.firstElementChild.dataset.modelId !== undefined)
+      container.innerHTML = empty
+    return
+  }
+  const wanted = new Set(models.map(model => String(model.id)))
+  for (const child of Array.from(container.children)) {
+    if (!wanted.has(child.dataset.modelId)) child.remove()
+  }
+  let next = container.firstElementChild
+  for (const model of models) {
+    const key = String(model.id)
+    let node = existing.get(key)
+    if (!node) {
+      node = document.createElement(tagName)
+      node.dataset.modelId = key
+    }
+    update(node, model)
+    if (node !== next) container.insertBefore(node, next)
+    next = node.nextElementSibling
+  }
+}
+
 function summary() {
   const o=overview, fx=o.fx, rate=fixed(fx.suan_rate)
   const cached=fx.source==='fallback'||fx.rate_date!==new Date().toLocaleDateString('sv-SE')
   const source=fx.source==='manual'?'手动覆盖':cached?'缓存':'实时'
-  $('#rate').innerHTML=`<i></i>${source}汇率 &nbsp; 100 JPY = <strong>¥${rate}</strong>`
+  patchHTML($('#rate'),`<i></i>${source}汇率 &nbsp; 100 JPY = <strong>¥${rate}</strong>`)
   $('#rate').title=time(fx.fetched_at)
-  $('#cards').innerHTML=[
+  patchHTML($('#cards'),[
     ['通贩模型',o.total_kits,'box','blue','all'],
     ['已有报价',o.priced_kits,'bars','cyan','priced'],
     ['当前好价',o.buy_now_count,'tag','green','deals'],
     ['我的关注',o.watchlist_count,'star','gold','watched']
   ].map(([name,count,key,color,preset])=>
     `<button type="button" class="card" data-a="preset" data-v="${preset}"><span><small>${name}</small><b>${Number(count)}</b></span><span class="${color}">${icon(key)}</span></button>`
-  ).join('')
+  ).join(''))
   syncCards()
 
   $('#preview').hidden=!o.has_demo
@@ -98,15 +132,16 @@ function syncCards() {
 function controls() {
   syncCards()
   $('#filterBtn').classList.toggle('active',query.platform!=='all'||query.buy_only||query.watchlist_only||query.priced_only)
-  $('#grades').innerHTML=Object.entries({all:'全部',...grades}).map(([g,label])=>
-    `<button data-a="grade" data-v="${g}" class="${query.grade===g?'active':''}">${label}<small>${g==='all'?overview.total_kits:overview.grade_counts[g]}</small></button>`).join('')
-  $('#filters').innerHTML=
-    segment('platform',{all:'双平台最优',xianyu:'仅看闲鱼',pdd:'仅看拼多多'},query.platform)+
+  patchHTML($('#grades'),Object.entries({all:'全部',...grades}).map(([g,label])=>
+    `<button data-a="grade" data-v="${g}" class="${query.grade===g?'active':''}">${label}<small>${g==='all'?overview.total_kits:overview.grade_counts[g]}</small></button>`).join(''))
+  patchHTML($('#filters'),
+    segment('platform',{all:'双平台综合',xianyu:'仅看闲鱼',pdd:'仅看拼多多'},query.platform)+
     segment('metric',metrics,query.metric)+'<div class="grow"></div>'+
 
-    Object.entries({buy_only:'只看好价',watchlist_only:'只看关注',priced_only:'仅看有报价'}).map(([key,label])=>btn('toggle',label,key,'chip '+(query[key]?'active':''))).join('')
-  if(!cloudMode) $('#filters').insertAdjacentHTML('beforeend',btn('autoPage','抓当前页闲鱼','','accent'))
-  $('#best').textContent=(platform[query.platform]||'最优')+metrics[query.metric]
+    Object.entries({buy_only:'只看好价',watchlist_only:'只看关注',priced_only:'仅看有报价'}).map(([key,label])=>btn('toggle',label,key,'chip '+(query[key]?'active':''))).join('')+
+    (cloudMode?'':btn('autoPage','抓当前页闲鱼','','accent'))
+  )
+  $('#best').textContent=(platform[query.platform]||'综合')+metrics[query.metric]
 }
 function spark(k) {
   const values=k.sparkline.filter(Number.isFinite), d=k.price_delta_7d
@@ -168,15 +203,53 @@ function artwork(k){
   const path='/static/covers/'+encodeURIComponent(id)+'.jpg'
   return `<span class="art ${h(mode)}"><img loading="lazy" decoding="async" src="${path}" alt="${h(k.name_zh)}${mode==='full'?'封绘':'包装实拍'}"></span>`
 }
-function tile(k){
+function cardSignal(k) {
+  const label={BUY_NOW:'好价',WATCH:'接近',HIGH:'偏高'}[k.buy_signal]
+  return label ? tag(label,k.buy_signal) : ''
+}
+function cardPlatform(k,p) {
+  const snapshot=k[p]
+  const metric=query.metric
+  const price=snapshot?.[priceField(metric)+'_cny']
+  const secondary=metric==='min'?'mainstream':'min'
+  const secondaryPrice=snapshot?.[priceField(secondary)+'_cny']
+  const label={min:'最低',mainstream:'主流',low_cluster:'低位均价'}
+  return `<div class="tile-platform ${p}${query.platform===p?' selected':''}">
+    <span class="tile-platform-name">${platform[p]}${query.platform===p?cardSignal(k):''}</span>
+    ${price==null?'<strong class="tile-missing">暂无报价</strong>':
+      `<span class="tile-platform-metric">${label[metric]} <strong>${money(price)}</strong> (${fixed(snapshot[metric+'_suan'])}算)</span>`}
+    ${secondaryPrice==null?'':`<span class="tile-platform-metric"> · ${label[secondary]} ${money(secondaryPrice)}</span>`}
+  </div>`
+}
+function cardQuote(k) {
+  const metric=query.metric
+  const combined=k.all
+  const price=combined?.[priceField(metric)+'_cny']??(query.platform==='all'?k.price_cny:null)
+  const suan=combined?.[metric+'_suan']??(query.platform==='all'?k.suan:null)
+  return `<div class="tile-platforms">${cardPlatform(k,'xianyu')}${cardPlatform(k,'pdd')}</div>
+  <div class="tile-quote">
+    <div class="tile-total-label"><small>综合${metrics[metric]}</small>${btn('detail','详情 ›',k.id,'flat')}</div>
+    <div class="tile-total-amount">
+      ${price==null?'<strong class="tile-missing">暂无报价</strong>':
+        `<b>${money(price)}</b><small>${fixed(suan)} 算</small>`}
+      ${query.platform==='all'?cardSignal(k):''}
+    </div>
+  </div>`
+}
+function updateTile(node,k) {
+  if (!node.firstElementChild) {
+    node.className = 'tile'
+    node.innerHTML = '<button class="artwork" data-a="detail"></button><div class="tile-data"></div>'
+  }
   const photo=coverFor(k)?.[1]
-  return `<div class="tile"><button class="artwork" data-a="detail" data-v="${Number(k.id)}" aria-label="查看 ${h(k.name_zh)}">
-    ${artwork(k)}${photo&&photo!=='full'?'<span class="photo-label">包装实拍</span>':''}</button>
-    <div class="tile-data"><div class="row">${badges(k)}<span class="grow"></span>${star(k)}</div>
+  const art=node.firstElementChild
+  art.dataset.v=Number(k.id)
+  art.setAttribute('aria-label', '查看 '+k.name_zh)
+  patchHTML(art, artwork(k)+(photo&&photo!=='full'?'<span class="photo-label">包装实拍</span>':''))
+  patchHTML(node.lastElementChild, `<div class="row">${badges(k)}<span class="grow"></span>${star(k)}</div>
     ${btn('detail',k.name_zh,k.id,'flat name')}
     <small>定价 ¥${Number(k.msrp_jpy).toLocaleString()} JPY · 折合 ¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</small>
-    ${xianyuSummary(k)}
-    <div class="tile-quote">${headline(k)}${btn('detail','详情 ›',k.id,'flat')}</div></div></div>`
+    ${cardQuote(k)}`)
 }
 document.addEventListener('load',e=>{
   const img=e.target
@@ -194,17 +267,23 @@ function render() {
   $('#gallery').hidden=!grid
   $('#tableView').hidden=grid
   document.querySelectorAll('.layout-switch button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===layout)))
-  $('#gallery').innerHTML=grid?(visibleKits().map(tile).join('')||'<div class="empty">没有匹配的模型，请调整筛选条件</div>'):''
-  $('#rows').innerHTML=grid?'':visibleKits().map(k=>`<tr>
-    <td>${star(k)}</td>
-    <td><div class="model"><span class="grade ${h(k.grade)}">${h(k.grade)}</span><div>${btn('detail',k.name_zh,k.id,'flat name')}<small>${h(k.code)}</small></div></div></td>
-    <td>${h(editions[k.edition_type])}</td><td>¥${Number(k.msrp_jpy).toLocaleString()} <small class="currency">JPY</small></td>
-    <td>¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</td><td>${headline(k)}${xianyuSummary(k)}</td><td>${spark(k)}</td>
-    <td>${btn('detail','详情 ›',k.id,'flat')}</td></tr>`).join('')||
-    '<tr><td colspan="8" class="empty">没有匹配的模型，请调整筛选条件</td></tr>'
+  const gallery=$('#gallery'), rows=$('#rows'), models=visibleKits()
+  if(grid) {
+    renderModels(gallery, models, 'div', updateTile, '<div class="empty">没有匹配的模型，请调整筛选条件</div>')
+    rows.replaceChildren()
+  } else {
+    gallery.replaceChildren()
+    renderModels(rows, models, 'tr', (row,k)=>patchHTML(row,`
+      <td>${star(k)}</td>
+      <td><div class="model"><span class="grade ${h(k.grade)}">${h(k.grade)}</span><div>${btn('detail',k.name_zh,k.id,'flat name')}<small>${h(k.code)}</small></div></div></td>
+      <td>${h(editions[k.edition_type])}</td><td>¥${Number(k.msrp_jpy).toLocaleString()} <small class="currency">JPY</small></td>
+      <td>¥${fixed(k.msrp_jpy*overview.fx.suan_rate/100)}</td><td>${headline(k)}${xianyuSummary(k)}</td><td>${spark(k)}</td>
+      <td>${btn('detail','详情 ›',k.id,'flat')}</td>`),
+      '<tr><td colspan="8" class="empty">没有匹配的模型，请调整筛选条件</td></tr>')
+  }
   if($('#matchCount'))$('#matchCount').textContent=`共 ${kits.length} 款`
-  $('#pages').innerHTML=`<small class="grow">共 ${kits.length} 款 · 每页 50 款</small>`+
-    (page>1?btn('page','上一页',page-1):'')+`${page} / ${total}`+(page<total?btn('page','下一页',page+1):'')
+  patchHTML($('#pages'), `<small class="grow">共 ${kits.length} 款 · 每页 50 款</small>`+
+    (page>1?btn('page','上一页',page-1):'')+`${page} / ${total}`+(page<total?btn('page','下一页',page+1):''))
 }
 async function list(reset=true) {
   const id=++revision
@@ -248,7 +327,7 @@ const submit=label=>`<button class="primary">${label}</button>`
 const table=(headers,rows)=>`<div class="scroll space"><table><thead><tr>${headers.map(t=>`<th>${t}</th>`).join('')}</tr></thead><tbody>${rows.join('')||`<tr><td colspan="${headers.length}" class="empty">暂无记录</td></tr>`}</tbody></table></div>`
 
 let kit,chart,trendData,samples,trendId=0,auditId=0
-const view={days:'30',unit:'suan',measure:'mainstream',tab:'valid',source:'all',date:''}
+const view={days:'all',unit:'suan',measure:'mainstream',tab:'valid',source:'all',date:''}
 const observer=new ResizeObserver(()=>chart?.resize())
 function dispose() {
   observer.disconnect()
@@ -291,20 +370,31 @@ async function detail(id) {
 }
 async function trend() {
   const id=++trendId
-  const data=await api(`/api/kits/${kit.id}/trend?days=${view.days}`)
+  const data=await api(`/api/kits/${kit.id}/trend?days=all`)
   if(id!==trendId)return
   trendData=data
   draw()
 }
 function draw() {
-  $('#chartTools').innerHTML=segment('days',{'14':'14天','30':'30天','90':'90天',all:'全部'},view.days)+
-    segment('unit',{suan:'几算趋势 (算)',cny:'人民币价格 (¥)'},view.unit)+segment('measure',metrics,view.measure)
   const el=$('#chart'), yuan=view.unit==='cny'
   const key=yuan?priceField(view.measure):view.measure+'_suan'
   const data=trendData, colors=['#27becf','#e5a335','#9184ff']
-  const lines=Object.entries({all:'综合最优',...platform}).map(([p,name],i)=>({
-    name,type:'line',data:data[p][key],symbol:'circle',symbolSize:5,lineStyle:{width:i?2:3},
-    z:i?2:3,itemStyle:{color:colors[i]}
+  const platforms=Object.entries({all:'综合',...platform})
+  const available=data.dates.map((_,i)=>i).filter(i=>
+    platforms.some(([p])=>Number.isFinite(data[p][key][i])))
+  const ranges={}
+  for(const n of [14,30,90]) {
+    if(available.length>n)ranges[n]=`近 ${n} 个报价日`
+  }
+  ranges.all=`全部 ${available.length} 天`
+  const selected=view.days in ranges?view.days:'all'
+  const indices=selected==='all'?available:available.slice(-Number(selected))
+  const dates=indices.map(i=>data.dates[i])
+  $('#chartTools').innerHTML=segment('days',ranges,selected)+
+    segment('unit',{suan:'几算趋势 (算)',cny:'人民币价格 (¥)'},view.unit)+segment('measure',metrics,view.measure)
+  const lines=platforms.map(([p,name],i)=>({
+    name,type:'line',data:indices.map(index=>data[p][key][index]),symbol:'circle',symbolSize:5,connectNulls:true,
+    lineStyle:{width:i?2:3},z:i?2:3,itemStyle:{color:colors[i]}
   }))
   const values=lines.flatMap(l=>l.data).filter(Number.isFinite)
   if(!values.length||!window.echarts) {
@@ -336,7 +426,7 @@ function draw() {
   chart.setOption({
     animation:false,color:colors,legend:{textStyle:{color}},grid:{left:64,right:150,bottom:36,top:44},
     tooltip:{trigger:'axis',renderMode:'richText',valueFormatter:v=>v==null?'—':yuan?'¥'+fixed(v):fixed(v)+' 算'},
-    xAxis:{type:'category',data:data.dates,axisLabel:{color,formatter:s=>s.slice(5)}},
+    xAxis:{type:'category',data:dates,axisLabel:{color,formatter:s=>s.slice(5)}},
     yAxis:{type:'value',min:yMin,max:yMax,axisLabel:{color,formatter:fixed},
       splitLine:{lineStyle:{color:css.getPropertyValue('--line')}}},series:lines
   },true)
@@ -948,7 +1038,6 @@ async function action(a,v,b) {
       query.watchlist_only=false
       modal.close()
       return reloadData()
-    case 'cloudRefresh':await reloadData();return toast('行情已刷新')
     case 'layout':layout=v;localStorage.kitLayout=v;return render()
     case 'filters':{const f=$('#filters');f.hidden=!f.hidden;b.setAttribute('aria-expanded',String(!f.hidden));return}
     case 'close':return b.closest('dialog').close()
@@ -1104,7 +1193,7 @@ async function action(a,v,b) {
       $('#pastePanel').hidden=v==='manual'
       b.parentElement.querySelectorAll('button').forEach(el=>el.classList.toggle('active',el===b))
       return
-    case 'days':view.days=v;return trend()
+    case 'days':view.days=v;return draw()
     case 'unit':case 'measure':view[a]=v;return draw()
     case 'tab':view.tab=v;return renderAudit()
     case 'expandSample':{
@@ -1261,7 +1350,12 @@ async function start() {
     const info=await api('/api/overview')
     query.metric=info.default_metric
     await refresh()
-    setInterval(()=>{if(!document.hidden&&!modal.open&&!drawer.open)refresh().catch(fail)},15000)
+    let polling=false
+    setInterval(async ()=>{
+      if(document.hidden||modal.open||drawer.open||polling)return
+      polling=true
+      try { await refresh() } catch(e) { fail(e) } finally { polling=false }
+    },15000)
     window.addEventListener('focus',()=>{if(!modal.open)reloadData().catch(fail)})
     return
   }
