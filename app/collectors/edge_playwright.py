@@ -189,7 +189,7 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
                     value = str(max(0, int(parsedate_to_datetime(value).timestamp()-time())+1))
                 except (TypeError, ValueError, OverflowError):
                     value = ""
-            raise PlatformBusy(int(value) if value.isdigit() else 600, platform_wide=True)
+            raise PlatformBusy(int(value) if value.isdigit() else 600, platform_wide=response.status!=429)
     except PlaywrightTimeoutError:
         pass
     for attempt in range(12):

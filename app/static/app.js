@@ -552,7 +552,7 @@ function pddProgress(jobs){
   const job=jobs.find(j=>active(j)&&j.current_platform==='pdd'&&j.scope.workers)
   for(const el of document.querySelectorAll('[data-pdd-progress]')){
     const worker=job?.scope.workers.find(w=>w.account===Number(el.dataset.pddProgress))
-    el.textContent=worker?`已搜索 ${worker.done} 款 · 有效报价 ${worker.valid} 条 · ${worker.state==='recovering'?'自动恢复中':worker.state==='cooling'?'冷却中':worker.state==='verify'?'等待验证':job.status==='paused'?'已暂停':worker.state==='spacing'?'等待下一次搜索':worker.name||'等待分派'}`:''
+    el.textContent=worker?`已搜索 ${worker.done} 款 · 有效报价 ${worker.valid} 条 · ${worker.state==='recovering'?'自动恢复中':worker.state==='auto_cooling'?'冷却后自动继续':worker.state==='cooling'?'冷却中':worker.state==='verify'?'等待验证':job.status==='paused'?'已暂停':worker.state==='spacing'?'等待下一次搜索':worker.name||'等待分派'}`:''
   }
 }
 let pendingLimit=null
@@ -927,7 +927,7 @@ function forecast(jobs) {
 }
 const workerRows=j=>(j.scope.workers||[]).map(w=>{
   const left=Math.ceil((w.until||0)-Date.now()/1000)
-  const state={recovering:j.status==='paused'?'已暂停':'自动重启 · 剩余 '+Math.max(0,left)+' 秒 · 第 '+w.recovery_attempt+'/3 次',spacing:j.status==='paused'?'已暂停':'下次搜索 · '+Math.max(0,left)+' 秒',cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
+  const state={auto_cooling:(w.prompt||'账号冷却')+' · '+(left>0?'剩余 '+Math.ceil(left/60)+' 分钟':'冷却结束')+' · 自动继续',recovering:j.status==='paused'?'已暂停':'自动重启 · 剩余 '+Math.max(0,left)+' 秒 · 第 '+w.recovery_attempt+'/3 次',spacing:j.status==='paused'?'已暂停':'下次搜索 · '+Math.max(0,left)+' 秒',cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
   const label=j.scope.source==='edge_playwright'?'账号 '+w.account:'API'
   return `<div class="row worker"><b>${label}${j.current_platform==='pdd'?' '+h(pddName(w.account)):''}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes}${j.scope.fleet?' · 云端核算':' · 有效报价 '+w.valid+' · 过滤数量 '+w.filtered}</small>
     <span class="grow">${h(w.state==='failed'||w.state==='rotated'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}${w.kit&&w.keyword?' · 第 '+Number(w.level)+' 轮 · '+h(w.keyword):''}</span>

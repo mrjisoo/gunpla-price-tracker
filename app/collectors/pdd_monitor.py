@@ -118,13 +118,14 @@ async def collect(page,url,waiting,resume,cancel,closed):
                 except (ValueError,TypeError,OverflowError):
                     retry=""
             reason=await diagnostic(page,info,f"HTTP {blocked.status}")
-            raise PlatformBusy(int(retry) if retry.isdigit() else 600,True,reason)
+            raise PlatformBusy(int(retry) if retry.isdigit() else 600,
+                               platform_wide=blocked.status!=429,reason=reason)
         body=await page.locator("body").inner_text(timeout=3000)
         path=urlsplit(page.url).path
         if _platform(page.url)!="pdd":
             raise SearchError("跳转到非拼多多页面")
         login=re.search(r"login|passport",path,re.I) or re.search("请先登录|手机号登录|登录后查看",body)
-        verify=re.search("captcha|verify",path,re.I) or re.search("安全验证|滑块验证|验证您的身份|请完成验证",body)
+        verify=re.search("captcha|verify|psnl_identify",path,re.I) or re.search("安全验证|滑块验证|验证您的身份|请完成验证|人脸认证|账号可能存在风险",body)
         if login or verify:
             reason=await diagnostic(page,info,"需要登录" if login else "需要验证")
             resume.clear()

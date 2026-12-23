@@ -188,11 +188,20 @@ class SyncManager:
             row = db.execute("SELECT value_json FROM app_settings WHERE key=?", (key,)).fetchone()
         return float(row[0]) if row else 0
 
-    def hold(self, a, seconds, account=None):
+    def cooldown_is_automatic(self, account):
+        with transaction(write=False) as db:
+            row = db.execute("SELECT value_json FROM app_settings WHERE key=?",
+                             (f"_pdd_auto_resume_{account}",)).fetchone()
+        return bool(row and row[0] == "true")
+
+    def hold(self, a, seconds, account=None, automatic=False):
         until = max(time.time()+seconds, self.cooldown(account))
         key = f"_pdd_until_{account}" if account else "_pdd_until"
         with transaction() as db:
             db.execute("INSERT OR REPLACE INTO app_settings VALUES (?,?,?)",(key,str(until),now()))
+            if account is not None:
+                db.execute("INSERT OR REPLACE INTO app_settings VALUES (?,?,?)",
+                           (f"_pdd_auto_resume_{account}",json.dumps(automatic),now()))
         if account is None:
             a.scope["until"] = until
             a.gate.clear()
@@ -234,6 +243,8 @@ class SyncManager:
         for a in self.active.values():
             if a.platform == platform and a.mode == "edge_login":
                 login_busy.update(a.accounts)
+        if platform == "pdd":
+            login_busy.update(n for n in config["enabled_accounts"] if self.cooldown(n) > time.time())
         avail = pool.available_items(exclude=login_busy)
         return min(len(avail), int(settings.get("max_concurrent_accounts", 2)))
 
@@ -686,15 +697,26 @@ class SyncManager:
                 browser_ready = False
                 in_flight = None
 
-                async def cool(until, reason):
+                async def cool(until, reason, automatic=False):
                     a.confirms[current_acct].clear()
-                    w.update(state="cooling", until=until, prompt=reason)
+                    w.update(state="auto_cooling" if automatic else "cooling",
+                             until=until, prompt=reason)
                     self._report(key, a)
-                    await a.confirms[current_acct].wait()
+                    if automatic:
+                        # Timed cooldown applies only to this account. Cancellation
+                        # interrupts the wait and a user pause still blocks dispatch.
+                        while True:
+                            remaining = max(until, self.cooldown(current_acct)) - time.time()
+                            if remaining <= 0:
+                                break
+                            await asyncio.sleep(remaining)
+                    else:
+                        await a.confirms[current_acct].wait()
                     w.pop("until", None)
                     w.pop("prompt", None)
                     w.update(state="idle")
                     await a.gate.wait()
+                    self._report(key, a)
 
                 def verify(msg):
                     w.update(state="verify", prompt=msg)
@@ -703,7 +725,8 @@ class SyncManager:
                 try:
                     await a.gate.wait()
                     if a.uses_edge and a.platform == "pdd" and self.cooldown(current_acct) > time.time():
-                        await cool(self.cooldown(current_acct), "账号处于冷却期")
+                        await cool(self.cooldown(current_acct), "账号处于冷却期",
+                                   automatic=self.cooldown_is_automatic(current_acct))
                     async with AsyncExitStack() as stack:
                         if a.uses_edge:
                             if proxy is not None:
@@ -800,7 +823,8 @@ class SyncManager:
                                     w.update(state="idle")
                                     self._report(key, a)
                                 else:
-                                    await cool(self.hold(a, exc.seconds, current_acct), exc.reason)
+                                    await cool(self.hold(a, exc.seconds, current_acct, automatic=True),
+                                               exc.reason, automatic=True)
                                 continue
                             except (goofish.LoginRequiredError, goofish.RiskControlError) as exc:
                                 queue.appendleft(kit)
