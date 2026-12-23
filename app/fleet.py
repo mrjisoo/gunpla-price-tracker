@@ -107,27 +107,70 @@ def report_work(db, beat, report, now):
 
 def claim(db, beat, run, now):
     assignments=[]
+    online_peers = [
+        (r["node"], json.loads(r["capacity"]))
+        for r in db.execute("SELECT node, capacity FROM peers WHERE seen>=?", (now-LEASE,))
+    ]
     for platform in PLATFORMS:
         busy = db.execute("""SELECT lease,slug FROM units WHERE node=? AND platform=?
-            AND state IN ('running','paused','waiting_human')""",(beat.node,platform)).fetchall()
+            AND state IN ('running','paused','waiting_human') ORDER BY id""",(beat.node,platform)).fetchall()
+        slots = max(0, int(beat.capacity.get(platform, 0)))
+        target = max(2, slots * 2)
+        online = sum(cap.get(platform, 0) > 0 for _, cap in online_peers)
+        busy_nodes = {
+            r[0] for r in db.execute(
+                """SELECT DISTINCT node FROM units WHERE platform=? AND node IS NOT NULL
+                   AND state IN ('running','paused','waiting_human')""",
+                (platform,),
+            )
+        }
+        other_idle = sum(
+            1 for node, cap in online_peers
+            if node != beat.node and cap.get(platform, 0) > 0 and node not in busy_nodes
+        )
         if busy:
-            assignments.append(dict(platform=platform,lease=busy[0]["lease"],slugs=[r["slug"] for r in busy]))
+            lease = busy[0]["lease"]
+            slugs = [r["slug"] for r in busy]
+            if run and run["state"] == "running" and slots > 0 and len(busy) < target:
+                pending = db.execute(
+                    "SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'",
+                    (run["id"], platform),
+                ).fetchone()[0]
+                add_cap = max(0, pending - other_idle) if other_idle > 0 else pending
+                add_size = min(target - len(busy), add_cap)
+                if add_size > 0:
+                    batch = db.execute(
+                        """SELECT id,slug FROM units WHERE run=? AND platform=? AND state='queued'
+                           ORDER BY id LIMIT ?""",
+                        (run["id"], platform, add_size),
+                    ).fetchall()
+                    db.executemany(
+                        """UPDATE units SET state='running',node=?,lease=?,until=?,attempts=attempts+1
+                           WHERE id=?""",
+                        [(beat.node, lease, now+LEASE, r["id"]) for r in batch],
+                    )
+                    slugs.extend(r["slug"] for r in batch)
+            remaining = db.execute(
+                "SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'",
+                (run["id"], platform),
+            ).fetchone()[0] if run else 0
+            more = bool(run and run["state"] in ("running", "paused") and remaining > 0)
+            assignments.append(dict(platform=platform, lease=lease, slugs=slugs, more=more))
             continue
-        slots = beat.capacity.get(platform,0)
         if not slots or not run or run["state"]!="running":
             continue
-        online = sum(json.loads(row[0]).get(platform,0)>0 for row in
-                     db.execute("SELECT capacity FROM peers WHERE seen>=?",(now-LEASE,)))
         pending = db.execute("SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'",
                              (run["id"],platform)).fetchone()[0]
-        size = min(8,max(1,slots*3), (pending+max(online,1)-1)//max(online,1))
+        fair = (pending+max(online,1)-1)//max(online,1)
+        size = min(target, fair)
         batch = db.execute("""SELECT id,slug FROM units WHERE run=? AND platform=? AND state='queued'
                              ORDER BY id LIMIT ?""",(run["id"],platform,size)).fetchall()
         if batch:
             lease=uuid4().hex
             db.executemany("""UPDATE units SET state='running',node=?,lease=?,until=?,attempts=attempts+1
                               WHERE id=?""",[(beat.node,lease,now+LEASE,r["id"]) for r in batch])
-            assignments.append(dict(platform=platform,lease=lease,slugs=[r["slug"] for r in batch]))
+            remaining = pending - len(batch)
+            assignments.append(dict(platform=platform,lease=lease,slugs=[r["slug"] for r in batch],more=remaining>0))
     return assignments
 
 

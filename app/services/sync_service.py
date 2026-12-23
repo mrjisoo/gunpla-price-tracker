@@ -101,6 +101,16 @@ def get_extension_queue(scope: str = "watchlist", grade: str = "all", limit: int
     return [{k: kit[k] for k in fields} for kit in kits[:limit]]
 
 
+async def _wait_any(*events: asyncio.Event) -> None:
+    tasks = [asyncio.create_task(e.wait()) for e in events]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 @dataclass
 class Active:
     mode: str
@@ -114,6 +124,10 @@ class Active:
     confirms: dict = field(default_factory=dict)
     workers: dict = field(default_factory=dict)
     scope: dict = field(default_factory=dict)
+    queue: deque = field(default_factory=deque)
+    seen_kits: set = field(default_factory=set)
+    stream_open: bool = False
+    work_event: asyncio.Event = field(default_factory=asyncio.Event)
 
     def __post_init__(self):
         self.gate.set()
@@ -200,6 +214,56 @@ class SyncManager:
 
     def busy(self, platform):
         return any(a.platform == platform and a.mode != "edge_login" for a in self.active.values())
+
+    def local_busy(self, platform: str) -> bool:
+        return any(
+            a.platform == platform and a.mode != "edge_login" and not a.scope.get("fleet")
+            for a in self.active.values()
+        )
+
+    def available_capacity(self, platform: str) -> int:
+        if self.local_busy(platform):
+            return 0
+        settings = settings_service.get_settings()
+        config = self.accounts()[platform]
+        pool = self.account_pools[platform]
+        pool.set_blacklist_ttl(int(settings.get("account_blacklist_ttl", 300)))
+        pool.set_items(config["enabled_accounts"])
+        login_busy = set()
+        for a in self.active.values():
+            if a.platform == platform and a.mode == "edge_login":
+                login_busy.update(a.accounts)
+        avail = pool.available_items(exclude=login_busy)
+        return min(len(avail), int(settings.get("max_concurrent_accounts", 2)))
+
+    def enqueue_fleet_kits(self, job_id: str, kit_ids: list[int], more: bool) -> int:
+        a = self.active.get(job_id)
+        if not a or a.cancel.is_set():
+            return 0
+        new_ids = []
+        seen_new = set()
+        for kid in kit_ids:
+            if kid not in a.seen_kits and kid not in seen_new:
+                new_ids.append(kid)
+                seen_new.add(kid)
+        if new_ids:
+            kits = _select("kit_ids", "all", new_ids, [a.platform])
+            a.queue.extend(kits)
+            for k in kits:
+                a.seen_kits.add(k["id"])
+            a.scope["plan"] = list(a.seen_kits)
+            update_job(job_id, total_items=len(a.seen_kits))
+        a.stream_open = bool(more)
+        a.work_event.set()
+        self._report(job_id, a)
+        return len(new_ids)
+
+    def seal_fleet_job(self, job_id: str) -> None:
+        a = self.active.get(job_id)
+        if not a:
+            return
+        a.stream_open = False
+        a.work_event.set()
 
     def _read_pool_state(
         self, platform: str, flags: dict[str, str] | None = None
@@ -435,7 +499,7 @@ class SyncManager:
         except Exception as exc:
             update_job(key, status="failed", message=str(exc)[:250])
 
-    def trigger_sync(self, mode, scope="watchlist", grade="all", kit_ids=None, platforms=None, start_paused=False, fleet=False):
+    def trigger_sync(self, mode, scope="watchlist", grade="all", kit_ids=None, platforms=None, start_paused=False, fleet=False, stream_open=False):
         settings = settings_service.get_settings()
         config = self.accounts()
         rotation_mode = settings.get("account_rotation_mode", "on_failure")
@@ -485,7 +549,11 @@ class SyncManager:
                     if not available:
                         wait_sec = pool.soonest_available_in(enabled_accounts)
                         raise ValueError(f"所有启用账号均在冷却中，请约 {wait_sec} 秒后再试")
-                    slot_count = min(len(available), max_concurrent, len(kits))
+                    slot_count = (
+                        min(len(available), max_concurrent)
+                        if (fleet and stream_open)
+                        else min(len(available), max_concurrent, len(kits))
+                    )
                     chosen: list[int] = []
                     chosen_set: set[int] = set()
                     for _ in range(slot_count):
@@ -507,7 +575,9 @@ class SyncManager:
             info = dict(scope=scope, grade=grade, kit_ids=kit_ids or [], platforms=[p],
                         batch=batch, source=source, fleet=fleet, plan=[k["id"] for k in kits])
             a = Active(mode, source=="edge_playwright", platform=p,
-                       accounts=set(accounts) if source=="edge_playwright" else set(), scope=info)
+                       accounts=set(accounts) if source=="edge_playwright" else set(), scope=info,
+                       queue=deque(kits), seen_kits={k["id"] for k in kits},
+                       stream_open=bool(fleet and stream_open))
             if start_paused:
                 a.gate.clear()
             if source=="edge_playwright" and p=="pdd" and self.cooldown()>time.time():
@@ -569,7 +639,10 @@ class SyncManager:
                           scope_json=json.dumps(info,ensure_ascii=False),message=message)
 
     async def _run(self, key, a, source, accounts, kits, settings):
-        queue = deque(kits)
+        if not a.queue and kits:
+            a.queue.extend(kits)
+            a.seen_kits.update(k["id"] for k in kits)
+        queue = a.queue
         pool = self.account_pools[a.platform]
         rotation_mode = settings.get("account_rotation_mode", "on_failure")
         pick_mode = "random" if rotation_mode == "random" else "round_robin"
@@ -636,10 +709,23 @@ class SyncManager:
                         else:
                             client = await stack.enter_async_context(httpx.AsyncClient(timeout=15))
                         failures = 0
-                        while queue or retry is not None:
-                            await paced_dispatch(current_acct,w)
-                            if (not queue and retry is None) or a.cancel.is_set():
+                        while True:
+                            if a.cancel.is_set():
                                 break
+                            if not queue and retry is None:
+                                if not a.stream_open:
+                                    break
+                                w.update(state="idle", kit=None, name="")
+                                self._report(key, a)
+                                a.work_event.clear()
+                                if not queue and retry is None and a.stream_open and not a.cancel.is_set():
+                                    await _wait_any(a.work_event, a.cancel)
+                                continue
+                            await paced_dispatch(current_acct,w)
+                            if a.cancel.is_set():
+                                break
+                            if not queue and retry is None:
+                                continue
                             kit = retry if retry is not None else queue.popleft()
                             retry = None
                             in_flight = kit
@@ -742,13 +828,13 @@ class SyncManager:
                                     item["item_url"] = public_item_url(item["item_url"] or "", a.platform)
                                     items.append(item)
                                 with transaction() as db:
-                                    db.execute("INSERT INTO fleet_outbox VALUES (?,?,?,?)",
+                                    db.execute("INSERT OR REPLACE INTO fleet_outbox VALUES (?,?,?,?)",
                                                (key, kit["id"], date.today().isoformat(), json.dumps(items)))
-                                    db.execute("INSERT INTO sync_checks VALUES (?,?,?)",checkpoint)
+                                    db.execute("INSERT OR IGNORE INTO sync_checks VALUES (?,?,?)",checkpoint)
                                 stats["raw"] = len(items)
                             elif successful and not rows:
                                 with transaction() as db:
-                                    db.execute("INSERT INTO sync_checks VALUES (?,?,?)",checkpoint)
+                                    db.execute("INSERT OR IGNORE INTO sync_checks VALUES (?,?,?)",checkpoint)
                             elif rows:
                                 # Commit one result atomically before advancing the platform counter.
                                 stats = pricing_engine.ingest_listings(kit["id"], a.platform, rows, source, checkpoint=checkpoint)["batch_stats"]
@@ -791,9 +877,10 @@ class SyncManager:
                     pool.mark_bad(current_acct, reason=rotate_reason, ttl=blacklist_ttl)
                     if rotate_proxy and proxy:
                         self.proxy_pool.mark_bad(proxy, reason=rotate_reason, ttl=blacklist_ttl)
-                    replacement = pool.pick(mode=pick_mode, exclude=set(a.accounts)) if queue else None
+                    has_more_work = bool(queue) or a.stream_open
+                    replacement = pool.pick(mode=pick_mode, exclude=set(a.accounts)) if has_more_work else None
                     a.accounts.discard(current_acct)
-                    if replacement is not None and queue:
+                    if replacement is not None and has_more_work:
                         w.update(state="rotated", kit=None, name="",
                                  error=f"{rotate_reason}（已切换至账号 {replacement}）")
                         a.accounts.add(replacement)

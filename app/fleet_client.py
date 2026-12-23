@@ -85,22 +85,29 @@ class FleetClient:
         paused=(response.get("run") or {}).get("state")=="paused"
         for lease in self.jobs.keys()-assignments.keys():
             self.cancel(lease)
+        with transaction(write=False) as db:
+            ids={r["slug"]:r["id"] for r in db.execute("SELECT slug,id FROM kits WHERE edition_type='regular'")}
         for lease,work in assignments.items():
+            more = bool(work.get("more", False) or paused)
             if lease not in self.jobs:
-                with transaction(write=False) as db:
-                    ids={r["slug"]:r["id"] for r in db.execute("SELECT slug,id FROM kits WHERE edition_type='regular'")}
                 keys=[ids[s] for s in work["slugs"] if s in ids]
                 try:
-                    job=manager.trigger_sync("auto",scope="kit_ids",kit_ids=keys,platforms=[work["platform"]],start_paused=paused,fleet=True)
-                    self.jobs[lease]=(job["id"],work["slugs"])
+                    job=manager.trigger_sync("auto",scope="kit_ids",kit_ids=keys,platforms=[work["platform"]],
+                                             start_paused=paused,fleet=True,stream_open=more)
+                    self.jobs[lease]=(job["id"],list(work["slugs"]))
                     if paused:
                         self.paused.add(lease)
                 except ValueError:
-                    self.jobs[lease]=(None,work["slugs"])
+                    self.jobs[lease]=(None,list(work["slugs"]))
                 continue
-            job=self.jobs[lease][0]
+            job, tracked = self.jobs[lease]
+            new_slugs = [s for s in work["slugs"] if s not in tracked]
+            if new_slugs:
+                tracked.extend(new_slugs)
             if not job or job not in manager.active:
                 continue
+            new_keys = [ids[s] for s in new_slugs if s in ids]
+            manager.enqueue_fleet_kits(job, new_keys, more=more)
             state=get_job(job)["status"]
             if paused and state=="running":
                 manager.pause_job(job)
@@ -111,7 +118,7 @@ class FleetClient:
 
     async def tick(self,client):
         primary=self.pub.mode=="primary"
-        capacity={p:len(a["enabled_accounts"]) if not a["busy"] else 0 for p,a in manager.accounts().items()}
+        capacity={p:manager.available_capacity(p) for p in manager.accounts()}
         reports=[job_report(lease,*job) for lease,job in self.jobs.items()]
         response=await client.post("api/fleet/beat",json=dict(node=self.node,name=self.pub.name,
             primary=primary,capacity=capacity,reports=reports))
