@@ -69,9 +69,10 @@ def project(model, kit_id, stars, platform="all", metric=None):
     prices = [(history.get(day) or {}).get(METRICS[metric]) for day in days]
     observed = [p for p in prices if p is not None]
     result = {key:model[key] for key in ("slug","grade","code","name_zh","name_en","series","msrp_jpy")}
-    result.update(id=kit_id, edition_type="regular", is_watchlist=model["slug"] in stars,
+    result.update(id=kit_id, edition_type=model.get("edition_type","regular"), is_watchlist=model["slug"] in stars,
                   fx_suan=fx, target_suan=model.get("target_suan"), msrp_note="",
                   price_cny=chosen.get(METRICS[metric]), suan=value, buy_signal=_signal(value, target),
+                  all_buy_signal=_signal((snapshots["all"] or {}).get(metric + "_suan"), target),
                   suan_delta=round(value-fx,2) if value is not None and fx is not None else None,
                   sparkline=prices[1:], price_delta_7d=round(observed[-1]-observed[0],2) if len(observed)>1 else None,
                   **snapshots)
@@ -98,15 +99,18 @@ def overview(rows, stars, name):
     return dict(fx=fx or {"suan_rate":None,"source":"fallback","rate_date":"","fetched_at":""},
                 total_kits=len(kits), priced_kits=sum(k["price_cny"] is not None for k in kits),
                 buy_now_count=sum(k["buy_signal"]=="BUY_NOW" for k in kits), watchlist_count=len(stars),
-                grade_counts={g:counts[g] for g in ("RG","MG","PG")}, has_demo=False,
+                grade_counts={g:counts[g] for g in ("RG","MG","PG")},
+                edition_counts={e:sum(k["edition_type"]==e for k in kits) for e in ("regular","pb_limited")}, has_demo=False,
                 account=name, default_metric=rows[0][1]["metric"] if rows else "mainstream")
 
 
-def list_kits(rows, stars, grade, platform, metric, buy_only, watchlist_only, priced_only, q, sort):
+def list_kits(rows, stars, grade, platform, metric, buy_only, watchlist_only, priced_only, q, sort, edition_type="all"):
     result = []
     needle = _match(q)
     for key, model in rows:
         if grade != "all" and model["grade"] != grade:
+            continue
+        if edition_type != "all" and model.get("edition_type","regular") != edition_type:
             continue
         if needle and not any(needle in _match(model.get(field) or "") for field in
                               ("name_zh","name_en","code","series","slug","xianyu_keyword","pdd_keyword")):

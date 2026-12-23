@@ -42,7 +42,7 @@ def test_publish_and_watch(cloud, kit):
         async with httpx.AsyncClient(transport=transport, base_url=pub.url,
                                      headers={"Authorization": "Bearer " + pub.token}) as client:
             await pub.publish(client)
-            assert (await client.get("/api/market")).json()["models"][0]["latest"] == {}
+            assert next(m for m in (await client.get("/api/market")).json()["models"] if m["slug"]=="sample")["latest"] == {}
             ingest_listings(kit, "xianyu", [{"title": "测试 #1", "price_cny": 180,
                                              "seller_name": "private-seller",
                                              "item_url": "https://www.goofish.com/item?id=12345&tracking=secret"}])
@@ -52,7 +52,7 @@ def test_publish_and_watch(cloud, kit):
     asyncio.run(sync())
     response = cloud.get("/api/market")
     assert "private-seller" not in response.text
-    assert response.json()["models"][0]["latest"]["xianyu"]["price"] == 180
+    assert next(m for m in response.json()["models"] if m["slug"]=="sample")["latest"]["xianyu"]["price"] == 180
     assert len(cloud.get("/api/history?slug=sample").json()) == 2
     overview = cloud.get("/api/overview").json()
     assert overview["priced_kits"] == 1

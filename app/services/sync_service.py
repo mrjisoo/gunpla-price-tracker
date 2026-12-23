@@ -64,6 +64,7 @@ def update_job(job_id: str, **changes) -> dict:
 def _select(scope: str, grade: str, kit_ids: list[int], platforms: list[str] | None = None) -> list[dict]:
     kits = catalog_service.list_kits(
         grade=grade or "all", watchlist_only=scope == "watchlist", sort="code_asc",
+        edition_type=scope if scope in ("regular","pb_limited") else "all",
         priced_only=scope == "priced",
     )
     if scope == "unpriced":
@@ -638,6 +639,9 @@ class SyncManager:
                           current_kit_id=current.get("kit"),current_kit_name=current.get("name",""),
                           scope_json=json.dumps(info,ensure_ascii=False),message=message)
 
+    async def wait_for_browser_recovery(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+
     async def _run(self, key, a, source, accounts, kits, settings):
         if not a.queue and kits:
             a.queue.extend(kits)
@@ -670,6 +674,7 @@ class SyncManager:
         async def worker(initial_account):
             current_acct = initial_account
             empty_streak = 0
+            recovery_attempts = 0
             retry = None
 
             while not a.cancel.is_set():
@@ -677,6 +682,8 @@ class SyncManager:
                 proxy = self.proxy_pool.pick(mode=pick_mode) if (a.uses_edge and proxy_list) else None
                 rotate_reason = None
                 rotate_proxy = False
+                restart_reason = None
+                browser_ready = False
                 in_flight = None
 
                 async def cool(until, reason):
@@ -685,6 +692,7 @@ class SyncManager:
                     self._report(key, a)
                     await a.confirms[current_acct].wait()
                     w.pop("until", None)
+                    w.pop("prompt", None)
                     w.update(state="idle")
                     await a.gate.wait()
 
@@ -708,6 +716,7 @@ class SyncManager:
                                 )
                         else:
                             client = await stack.enter_async_context(httpx.AsyncClient(timeout=15))
+                        browser_ready = True
                         failures = 0
                         while True:
                             if a.cancel.is_set():
@@ -776,10 +785,11 @@ class SyncManager:
                                         await cool(self.hold(a, 600, current_acct), "连续三次无结果，请检查搜索页")
                                         continue
                             except edge.pdd_monitor.SearchError as exc:
-                                queue.appendleft(kit)
+                                retry = kit
                                 in_flight = None
-                                w.update(state="failed",error=str(exc),errors=w["errors"]+1,kit=None,name="")
-                                return
+                                restart_reason = str(exc)
+                                w.update(error=restart_reason, diagnostic=restart_reason, errors=w["errors"]+1)
+                                break
                             except edge.PlatformBusy as exc:
                                 w["diagnostic"] = exc.reason
                                 retry = kit
@@ -805,6 +815,11 @@ class SyncManager:
                                 if not a.uses_edge:
                                     in_flight = None
                                     raise
+                                if a.platform == "pdd":
+                                    retry = kit
+                                    in_flight = None
+                                    restart_reason = str(exc)[:160] or "浏览器操作异常"
+                                    break
                                 if failures >= 3 or "closed" in str(exc).lower():
                                     queue.appendleft(kit)
                                     in_flight = None
@@ -816,6 +831,11 @@ class SyncManager:
                                 failures = 0
                             if a.cancel.is_set():
                                 raise asyncio.CancelledError
+                            if successful:
+                                recovery_attempts = 0
+                                w.pop("recovery_attempt", None)
+                                w.pop("diagnostic", None)
+                                w.pop("prompt", None)
                             in_flight = None
                             stats = dict(raw=0, valid=0, filtered=0)
                             checkpoint = (key,kit["id"],json.dumps(terms,ensure_ascii=False))
@@ -846,32 +866,63 @@ class SyncManager:
                                      valid=w["valid"]+stats["valid"], filtered=w["filtered"]+stats["filtered"],
                                      kit=None, name="", state="idle")
                             self._report(key, a)
-                    if not rotate_reason:
+                    if not rotate_reason and not restart_reason:
                         w.update(state="done", kit=None, name="")
                         break
                 except asyncio.CancelledError:
                     if a.cancel.is_set():
                         raise
-                    if in_flight is not None:
-                        queue.appendleft(in_flight)
+                    if a.uses_edge and a.platform == "pdd" and (in_flight or retry or queue or a.stream_open):
+                        retry = in_flight or retry
                         in_flight = None
-                    if retry is not None:
-                        queue.appendleft(retry)
-                        retry = None
-                    if a.uses_edge and queue:
-                        rotate_reason = "浏览器已关闭"
+                        restart_reason = "浏览器已关闭"
+                        w.update(errors=w["errors"]+1, error=restart_reason)
                     else:
-                        w.update(state="failed", kit=None, name="", errors=w["errors"]+1, error="浏览器已关闭")
-                        break
+                        if in_flight is not None:
+                            queue.appendleft(in_flight)
+                            in_flight = None
+                        if retry is not None:
+                            queue.appendleft(retry)
+                            retry = None
+                        if a.uses_edge and queue:
+                            rotate_reason = "浏览器已关闭"
+                        else:
+                            w.update(state="failed", kit=None, name="", errors=w["errors"]+1, error="浏览器已关闭")
+                            break
                 except Exception as exc:
-                    if retry is not None:
-                        queue.appendleft(retry)
-                        retry = None
-                    w.update(state="failed", kit=None, name="", errors=w["errors"]+1, error=str(exc)[:160])
-                    break
+                    error = str(exc)[:160] or "浏览器启动异常"
+                    if a.uses_edge and a.platform == "pdd" and not browser_ready:
+                        restart_reason = error
+                        w.update(errors=w["errors"]+1, error=error)
+                    else:
+                        if retry is not None:
+                            queue.appendleft(retry)
+                            retry = None
+                        w.update(state="failed", kit=None, name="", errors=w["errors"]+1, error=error)
+                        break
                 finally:
                     if not a.cancel.is_set():
                         self._report(key, a)
+
+                if restart_reason and not a.cancel.is_set():
+                    recovery_attempts += 1
+                    if recovery_attempts > 3:
+                        await cool(time.time(), "三次自动恢复失败，请检查浏览器或网络后继续")
+                        recovery_attempts = 0
+                    else:
+                        # Keep the unfinished model reserved for this account. Close the
+                        # old context before waiting and respect its next-search deadline.
+                        delay = max(30 * 2 ** (recovery_attempts - 1),
+                                    self.next_search.get((a.platform,current_acct),0)-time.monotonic())
+                        w.update(state="recovering", until=time.time()+delay,
+                                 recovery_attempt=recovery_attempts, prompt=restart_reason)
+                        self._report(key, a)
+                        await self.wait_for_browser_recovery(delay)
+                    w.pop("until", None)
+                    w.update(state="starting", prompt="")
+                    await a.gate.wait()
+                    self._report(key, a)
+                    continue
 
                 if rotate_reason and a.uses_edge and not a.cancel.is_set():
                     pool.mark_bad(current_acct, reason=rotate_reason, ttl=blacklist_ttl)
@@ -901,7 +952,8 @@ class SyncManager:
             async with asyncio.TaskGroup() as group:
                 for n in accounts:
                     group.create_task(worker(n))
-            failed = bool(queue) or any(w["errors"] for w in a.workers.values()) or any(w["state"] == "failed" for w in a.workers.values())
+            completed = sum(w["done"] for w in a.workers.values())
+            failed = bool(queue) or completed < len(a.seen_kits)
             self._report(key, a, "failed" if failed else "completed")
         except asyncio.CancelledError:
             self._report(key, a, "cancelled")

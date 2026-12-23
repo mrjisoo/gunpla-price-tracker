@@ -587,5 +587,5 @@ def reaggregate_kit(kit_id: int) -> None:
 def reaggregate_all() -> None:
     with transaction() as db:
         settings = read_settings(db)
-        for (kit_id,) in db.execute("SELECT DISTINCT kit_id FROM raw_listings JOIN kits ON kits.id=kit_id WHERE edition_type='regular'").fetchall():
+        for (kit_id,) in db.execute("SELECT DISTINCT kit_id FROM raw_listings JOIN kits ON kits.id=kit_id WHERE edition_type IN ('regular','pb_limited')").fetchall():
             rebuild(db, find_kit(db, kit_id), settings)

@@ -12,7 +12,7 @@ Grade = Literal["all", "MG", "RG", "PG"]
 
 class Trigger(Model):
     mode: Literal["fx_only", "pdd_ddk", "edge_playwright", "daily_all", "auto"]
-    scope: Literal["all", "watchlist", "grade", "kit_ids", "priced", "unpriced", "missing_today"] = "watchlist"
+    scope: Literal["all", "watchlist", "grade", "kit_ids", "priced", "unpriced", "missing_today", "regular", "pb_limited"] = "watchlist"
     grade: Grade = "all"
     kit_ids: list[int] = []
     start_paused: bool = False
@@ -140,6 +140,6 @@ async def cancel(job_id: str) -> dict:
 
 
 @router.get("/extension-queue")
-def queue(scope: Literal["all", "watchlist", "grade", "priced", "unpriced", "missing_today"] = "watchlist",
+def queue(scope: Literal["all", "watchlist", "grade", "priced", "unpriced", "missing_today", "regular", "pb_limited"] = "watchlist",
           grade: Grade = "all", limit: int = Query(30, ge=1, le=1000)) -> list[dict]:
     return get_extension_queue(scope, grade, limit)

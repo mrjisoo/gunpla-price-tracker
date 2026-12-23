@@ -184,10 +184,11 @@ def test_rotation_on_failure_requeues_and_completes_all_kits(db, tmp_path: Path,
     monkeypatch.setattr(edge, "browser", fake_browser)
     monkeypatch.setattr(edge, "collect", fake_collect)
     monkeypatch.setattr(edge, "delay", no_delay)
+    monkeypatch.setattr(mgr, "schedule_next_search", lambda *_: None)
     monkeypatch.setattr(
         pricing_engine,
         "ingest_listings",
-        lambda kit_id, platform, rows, source: {
+        lambda kit_id, platform, rows, source, checkpoint=None: {
             "batch_stats": {"raw": len(rows), "valid": len(rows), "filtered": 0}
         },
     )
@@ -263,10 +264,11 @@ def test_proxy_rotation_marks_proxy_bad_on_risk_control(db, tmp_path: Path, monk
     monkeypatch.setattr(edge, "browser", fake_browser)
     monkeypatch.setattr(edge, "collect", fake_collect)
     monkeypatch.setattr(edge, "delay", no_delay)
+    monkeypatch.setattr(mgr, "schedule_next_search", lambda *_: None)
     monkeypatch.setattr(
         pricing_engine,
         "ingest_listings",
-        lambda kit_id, platform, rows, source: {
+        lambda kit_id, platform, rows, source, checkpoint=None: {
             "batch_stats": {"raw": len(rows), "valid": len(rows), "filtered": 0}
         },
     )

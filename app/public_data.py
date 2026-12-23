@@ -68,6 +68,7 @@ class ModelPrice(BaseModel):
     model_config = ConfigDict(extra="forbid")
     slug: str = Field(min_length=1, max_length=256)
     grade: str
+    edition_type: Literal["regular", "pb_limited"] = "regular"
     code: str
     name_zh: str
     name_en: str

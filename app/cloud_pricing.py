@@ -8,20 +8,44 @@ from .services.fx_service import rate_for, store_rate
 from .services.pricing_engine import aggregate_day, append_rows, buy_signal, confidence, low_cluster, mainstream_price, suan
 from .services.settings_service import read_settings
 from statistics import mean
+from datetime import date
 
 
 def setup(db):
     existing = {r[0] for r in db.execute("SELECT slug FROM kits")}
     for slug, item in _defaults().items():
-        if slug not in existing and item.get("edition_type", "regular") == "regular":
+        if slug not in existing and item.get("edition_type", "regular") in ("regular", "pb_limited"):
             _insert_kit(db, Kit.model_validate(item))
     _install_wiki(db)
     db.execute("CREATE TABLE IF NOT EXISTS cloud_owned(slug TEXT PRIMARY KEY)")
 
+    # Seed all supported model metadata so users can browse them before collection.
+    published = {r[0] for r in db.execute("SELECT slug FROM prices")}
+    existing_model = db.execute("SELECT payload FROM prices LIMIT 1").fetchone()
+    previous = ModelPrice.model_validate_json(existing_model[0]) if existing_model else None
+    settings = read_settings(db)
+    fx = previous.fx if previous and previous.fx else rate_for(db, date.today().isoformat(), settings)
+    metric = previous.metric if previous else settings["default_metric"]
+    added = []
+    for row in db.execute("SELECT * FROM kits WHERE edition_type IN ('regular','pb_limited')"):
+        kit = unpack_kit(row)
+        if kit["slug"] in published:
+            continue
+        model = ModelPrice(
+            metric=metric, quotes=[], fx=fx, target_suan=kit["target_suan"],
+            default_target=previous.default_target if previous else None,
+            xianyu_keyword=search_term(kit, "xianyu"), pdd_keyword=search_term(kit, "pdd"),
+            **{k: kit[k] for k in ("slug","grade","edition_type","code","name_zh","name_en","series","msrp_jpy")},
+        )
+        added.append((model.slug, model.model_dump_json()))
+    if added:
+        db.executemany("INSERT INTO prices VALUES(?,?)", added)
+        db.execute("UPDATE version SET changed=changed+1 WHERE id=1")
+
 
 def merge(db, platform, result):
     day = result.day.isoformat()
-    row = db.execute("SELECT * FROM kits WHERE slug=? AND edition_type='regular'", (result.slug,)).fetchone()
+    row = db.execute("SELECT * FROM kits WHERE slug=? AND edition_type IN ('regular','pb_limited')", (result.slug,)).fetchone()
     if not row:
         return None
     if not result.rows:
@@ -32,6 +56,7 @@ def merge(db, platform, result):
     current = db.execute("SELECT payload FROM prices WHERE slug=?", (result.slug,)).fetchone()
     if current:
         model = ModelPrice.model_validate_json(current[0])
+        model.edition_type = kit["edition_type"]
         settings["default_metric"] = model.metric
         kit["target_suan"] = model.target_suan
         if model.fx:
@@ -41,7 +66,7 @@ def merge(db, platform, result):
     else:
         model = ModelPrice(metric=settings["default_metric"], quotes=[], fx=rate_for(db,day,settings),
                            xianyu_keyword=search_term(kit,"xianyu"), pdd_keyword=search_term(kit,"pdd"),
-                           **{k:kit[k] for k in ("slug","grade","code","name_zh","name_en","series","msrp_jpy")})
+                           **{k:kit[k] for k in ("slug","grade","edition_type","code","name_zh","name_en","series","msrp_jpy")})
 
     # Import the affected day once, retaining dates, sources and links from legacy snapshots.
     if not db.execute("SELECT 1 FROM raw_listings WHERE kit_id=? AND capture_date=?", (key,day)).fetchone():
@@ -155,7 +180,7 @@ def delete_sample(db, item: SampleDeletion) -> int:
     model = ModelPrice.model_validate_json(current[0])
     day = item.capture_date.isoformat()
     canonical_url = public_item_url(item.item_url or "", item.platform)
-    row = db.execute("SELECT * FROM kits WHERE slug=? AND edition_type='regular'", (item.slug,)).fetchone()
+    row = db.execute("SELECT * FROM kits WHERE slug=? AND edition_type IN ('regular','pb_limited')", (item.slug,)).fetchone()
     if row is None:
         # Custom kit present only in prices payload.
         matches = [

@@ -53,6 +53,7 @@ def overview() -> dict:
                     third_party_api=third_party_api.is_configured(config)),
                 watchlist_count=sum(k["is_watchlist"] for k in kits),
                 grade_counts={g: sum(k["grade"] == g for k in kits) for g in ("RG", "MG", "PG")},
+                edition_counts={e: sum(k["edition_type"] == e for k in kits) for e in ("regular", "pb_limited")},
                 priced_kits=sum(k["price_cny"] is not None for k in kits),
                 buy_now_count=len(deals), watchlist_buy_now_count=sum(k["is_watchlist"] for k in deals),
                 last_sync_job=jobs[0] if jobs else None)

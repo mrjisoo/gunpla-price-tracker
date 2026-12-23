@@ -40,9 +40,9 @@ FEATURED = {
 
 def _clear(db: Connection, settings: dict) -> int:
     days = db.execute(
-        "SELECT DISTINCT kit_id,capture_date FROM raw_listings WHERE source_method='demo' AND kit_id IN (SELECT id FROM kits WHERE edition_type='regular')"
+        "SELECT DISTINCT kit_id,capture_date FROM raw_listings WHERE source_method='demo' AND kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited'))"
     ).fetchall()
-    removed = db.execute("DELETE FROM raw_listings WHERE source_method='demo' AND kit_id IN (SELECT id FROM kits WHERE edition_type='regular')").rowcount
+    removed = db.execute("DELETE FROM raw_listings WHERE source_method='demo' AND kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited'))").rowcount
     for key, day in days:
         aggregate_day(db, find_kit(db, key), day, settings)
     return removed
@@ -61,7 +61,7 @@ def load_demo_data() -> int:
         _clear(db, settings)
         kits = [
             unpack_kit(r)
-            for r in db.execute("SELECT * FROM kits WHERE edition_type='regular' ORDER BY id")
+            for r in db.execute("SELECT * FROM kits WHERE edition_type IN ('regular','pb_limited') ORDER BY id")
             if r["slug"] in FEATURED or r["code"] in FEATURED
         ]
         for kit in kits:

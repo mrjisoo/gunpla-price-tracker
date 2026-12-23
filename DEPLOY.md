@@ -1,6 +1,6 @@
 # 云端行情与本地采集
 
-两台机器均使用 dev 分支，在项目根目录创建 .env。进程环境变量优先，修改后重启对应服务。未配置时沿用本地采集端，关闭外发。一个云端库可以连接多个采集端。
+云端与采集端建议使用同一版本的 main 分支代码，在各自项目根目录创建 .env。开发测试可使用 dev 分支。进程环境变量优先，修改后重启对应服务。未配置时沿用本地采集端，关闭外发。一个云端库可以连接多个采集端。
 
 ## 共享密钥
 
@@ -15,7 +15,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 在服务器上用 Python 3.11 或更新版本运行以下命令。云端无需安装浏览器。
 
 ```sh
-git clone --branch dev https://github.com/mrjisoo/gunpla-price-tracker.git
+git clone --branch main https://github.com/mrjisoo/gunpla-price-tracker.git
 cd gunpla-price-tracker
 python3 -m venv .venv
 .venv/bin/python -m pip install fastapi 'uvicorn[standard]' 'pydantic>=2' python-dotenv httpx

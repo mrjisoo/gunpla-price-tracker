@@ -229,13 +229,13 @@ def create_cloud():
             return cloud_views.overview(cloud_views.models(db), stars, name)
 
     @app.get("/api/kits")
-    def kits(request: Request, grade: str = "all", platform: Literal["all","xianyu","pdd"] = "all",
+    def kits(request: Request, grade: str = "all", edition_type: Literal["all","regular","pb_limited"] = "all", platform: Literal["all","xianyu","pdd"] = "all",
              metric: Literal["min","mainstream","low_cluster"] | None = None, buy_only: bool = False,
              watchlist_only: bool = False, priced_only: bool = False, q: str = "",
              sort: Literal["suan_asc","suan_delta_asc","price_asc","drop_7d_desc","msrp_desc","code_asc"] = "suan_asc"):
         with transaction(path, write=False) as db:
             stars, _ = viewer(db, request)
-            return cloud_views.list_kits(cloud_views.models(db),stars,grade,platform,metric,buy_only,watchlist_only,priced_only,q,sort)
+            return cloud_views.list_kits(cloud_views.models(db),stars,grade,platform,metric,buy_only,watchlist_only,priced_only,q,sort,edition_type)
 
     def read_model(db, kit_id):
         model = cloud_views.model_by_id(db, kit_id)

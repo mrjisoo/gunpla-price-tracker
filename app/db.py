@@ -30,7 +30,7 @@ def unpack_kit(row: sqlite3.Row) -> dict:
 
 
 def find_kit(db: sqlite3.Connection, kit_id: int) -> dict:
-    row = db.execute("SELECT * FROM kits WHERE edition_type='regular' AND id=?", (kit_id,)).fetchone()
+    row = db.execute("SELECT * FROM kits WHERE edition_type IN ('regular','pb_limited') AND id=?", (kit_id,)).fetchone()
     if row is None:
         raise KeyError(kit_id)
     return unpack_kit(row)

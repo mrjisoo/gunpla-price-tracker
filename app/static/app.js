@@ -9,7 +9,7 @@ const fixed = n => n == null ? '—' : Number(n).toFixed(2)
 const money = n => '¥' + Number(n).toLocaleString('zh-CN',{maximumFractionDigits:2})
 const time = s => h(s?.replace('T',' ').slice(0,19))
 const platform = {xianyu:'闲鱼',pdd:'拼多多'}
-const editions = {regular:'通贩'}
+const editions = {regular:'通贩',pb_limited:'PB网限'}
 const metrics = {mainstream:'主流价',low_cluster:'低位均价',min:'最低价'}
 const grades = {RG:'RG',MG:'MG',PG:'PG'}
 const icons = {
@@ -67,7 +67,7 @@ async function api(url,method='GET',data) {
   return result
 }
 const post = (url,data)=>api(url,'POST',data)
-const query = {grade:'all',edition_type:'regular',platform:'all',metric:'mainstream',sort:'suan_asc',q:'',
+const query = {grade:'all',edition_type:'all',platform:'all',metric:'mainstream',sort:'suan_asc',q:'',
   buy_only:false,watchlist_only:false,priced_only:false}
 let overview, kits=[], page=1, revision=0, searchTimer
 const pageSize=50
@@ -113,7 +113,7 @@ function summary() {
   patchHTML($('#rate'),`<i></i>${source}汇率 &nbsp; 100 JPY = <strong>¥${rate}</strong>`)
   $('#rate').title=time(fx.fetched_at)
   patchHTML($('#cards'),[
-    ['通贩模型',o.total_kits,'box','blue','all'],
+    ['收录模型',o.total_kits,'box','blue','all'],
     ['已有报价',o.priced_kits,'bars','cyan','priced'],
     ['当前好价',o.buy_now_count,'tag','green','deals'],
     ['我的关注',o.watchlist_count,'star','gold','watched']
@@ -131,11 +131,12 @@ function syncCards() {
 }
 function controls() {
   syncCards()
-  $('#filterBtn').classList.toggle('active',query.platform!=='all'||query.buy_only||query.watchlist_only||query.priced_only)
+  $('#filterBtn').classList.toggle('active',query.platform!=='all'||query.edition_type!=='all'||query.buy_only||query.watchlist_only||query.priced_only)
   patchHTML($('#grades'),Object.entries({all:'全部',...grades}).map(([g,label])=>
     `<button data-a="grade" data-v="${g}" class="${query.grade===g?'active':''}">${label}<small>${g==='all'?overview.total_kits:overview.grade_counts[g]}</small></button>`).join(''))
   patchHTML($('#filters'),
     segment('platform',{all:'双平台综合',xianyu:'仅看闲鱼',pdd:'仅看拼多多'},query.platform)+
+    segment('edition_type',{all:'全部版本',...editions},query.edition_type)+
     segment('metric',metrics,query.metric)+'<div class="grow"></div>'+
 
     Object.entries({buy_only:'只看好价',watchlist_only:'只看关注',priced_only:'仅看有报价'}).map(([key,label])=>btn('toggle',label,key,'chip '+(query[key]?'active':''))).join('')+
@@ -203,9 +204,9 @@ function artwork(k){
   const path='/static/covers/'+encodeURIComponent(id)+'.jpg'
   return `<span class="art ${h(mode)}"><img loading="lazy" decoding="async" src="${path}" alt="${h(k.name_zh)}${mode==='full'?'封绘':'包装实拍'}"></span>`
 }
-function cardSignal(k) {
-  const label={BUY_NOW:'好价',WATCH:'接近',HIGH:'偏高'}[k.buy_signal]
-  return label ? tag(label,k.buy_signal) : ''
+function cardSignal(signal) {
+  const label={BUY_NOW:'好价',WATCH:'接近',HIGH:'偏高'}[signal]
+  return label ? tag(label,signal) : ''
 }
 function cardPlatform(k,p) {
   const snapshot=k[p]
@@ -215,9 +216,9 @@ function cardPlatform(k,p) {
   const secondaryPrice=snapshot?.[priceField(secondary)+'_cny']
   const label={min:'最低',mainstream:'主流',low_cluster:'低位均价'}
   return `<div class="tile-platform ${p}${query.platform===p?' selected':''}">
-    <span class="tile-platform-name">${platform[p]}${query.platform===p?cardSignal(k):''}</span>
+    <span class="tile-platform-name">${platform[p]}</span>
     ${price==null?'<strong class="tile-missing">暂无报价</strong>':
-      `<span class="tile-platform-metric">${label[metric]} <strong>${money(price)}</strong> (${fixed(snapshot[metric+'_suan'])}算)</span>`}
+      `<span class="tile-platform-metric"><span class="platform-metric-label">${label[metric]} </span><strong>${money(price)}</strong><span class="platform-suan"> (${fixed(snapshot[metric+'_suan'])}算)</span></span>`}
     ${secondaryPrice==null?'':`<span class="tile-platform-metric"> · ${label[secondary]} ${money(secondaryPrice)}</span>`}
   </div>`
 }
@@ -232,7 +233,7 @@ function cardQuote(k) {
     <div class="tile-total-amount">
       ${price==null?'<strong class="tile-missing">暂无报价</strong>':
         `<b>${money(price)}</b><small>${fixed(suan)} 算</small>`}
-      ${query.platform==='all'?cardSignal(k):''}
+      ${cardSignal(k.all_buy_signal??(query.platform==='all'?k.buy_signal:null))}
     </div>
   </div>`
 }
@@ -522,7 +523,7 @@ function edit(k={}) {
   show(k.id?'编辑模型':'新增模型',`<form id="kit" data-id="${k.id||''}" class="grid">
     ${field('name_zh','中文名',k.name_zh,'text','required')}${field('name_en','英文名',k.name_en)}
     ${field('slug','唯一标识 slug',k.slug,'text','required')}${field('code','编号',k.code,'text','required')}
-    ${choice('grade','比例',grades,k.grade)}
+    ${choice('grade','比例',grades,k.grade)}${choice('edition_type','版本',editions,k.edition_type??'regular')}
     ${field('sub_line','子系列',k.sub_line??'Standard')}${field('series','作品系列',k.series)}
     ${number('msrp_jpy','税前日元发售价',k.msrp_jpy,'required min="1"')}${field('msrp_note','发售价备注',k.msrp_note)}
     ${number('release_year','发售年份',k.release_year,'step="1"')}${number('target_suan','目标算',k.target_suan)}
@@ -543,7 +544,7 @@ function quoteTransfer(){
       ${submit('导出报价')}</form>
     <form id="upload" class="row space"><input aria-label="报价文件" style="max-width:100%" type="file" name="file" accept=".csv,.json" required>
       ${submit('导入报价')}${btn('csv','下载 CSV 模板')}</form>
-    <small>导出通贩模型的历史报价。导入 CSV 或 JSON 时跳过重复记录，按当前规则重新核验。</small>
+    <small>导出通贩与 PB 网限模型的历史报价。导入 CSV 或 JSON 时跳过重复记录，按当前规则重新核验。</small>
     <p role="status" id="transferResult"></p></article>`
 }
 const pddName=n=>localStorage.getItem('pddNote.'+n)||''
@@ -551,7 +552,7 @@ function pddProgress(jobs){
   const job=jobs.find(j=>active(j)&&j.current_platform==='pdd'&&j.scope.workers)
   for(const el of document.querySelectorAll('[data-pdd-progress]')){
     const worker=job?.scope.workers.find(w=>w.account===Number(el.dataset.pddProgress))
-    el.textContent=worker?`已搜索 ${worker.done} 款 · 有效报价 ${worker.valid} 条 · ${worker.state==='cooling'?'冷却中':worker.state==='verify'?'等待验证':job.status==='paused'?'已暂停':worker.state==='spacing'?'等待下一次搜索':worker.name||'等待分派'}`:''
+    el.textContent=worker?`已搜索 ${worker.done} 款 · 有效报价 ${worker.valid} 条 · ${worker.state==='recovering'?'自动恢复中':worker.state==='cooling'?'冷却中':worker.state==='verify'?'等待验证':job.status==='paused'?'已暂停':worker.state==='spacing'?'等待下一次搜索':worker.name||'等待分派'}`:''
   }
 }
 let pendingLimit=null
@@ -878,6 +879,8 @@ async function sync() {
       RG:`RG 全部 (${overview?.grade_counts?.RG??0} 款)`,
       MG:`MG 全部 (${overview?.grade_counts?.MG??0} 款)`,
       PG:`PG 全部 (${overview?.grade_counts?.PG??0} 款)`,
+      regular:`通贩模型 (${overview?.edition_counts?.regular??0} 款)`,
+      pb_limited:`PB网限 (${overview?.edition_counts?.pb_limited??0} 款)`,
       all:`全部模型 (${overview?.total_kits??0} 款)`,
     },defaultScope,'抓价范围')}
     ${Object.entries(platform).map(([p,label])=>`<label class="row"><input type="checkbox" name="${p}" ${accounts[p].busy&&(!fleetState.enabled||fleetState.mode==='solo')?'disabled':p==='xianyu'||accounts.xianyu.busy?'checked':''}>${label} · ${accounts[p].busy?(occupied[p]||'已有任务'):`${(accounts[p].enabled_accounts||[1]).length} 个启用账号`}</label>`).join('')}
@@ -924,7 +927,7 @@ function forecast(jobs) {
 }
 const workerRows=j=>(j.scope.workers||[]).map(w=>{
   const left=Math.ceil((w.until||0)-Date.now()/1000)
-  const state={spacing:j.status==='paused'?'已暂停':'下次搜索 · '+Math.max(0,left)+' 秒',cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
+  const state={recovering:j.status==='paused'?'已暂停':'自动重启 · 剩余 '+Math.max(0,left)+' 秒 · 第 '+w.recovery_attempt+'/3 次',spacing:j.status==='paused'?'已暂停':'下次搜索 · '+Math.max(0,left)+' 秒',cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
   const label=j.scope.source==='edge_playwright'?'账号 '+w.account:'API'
   return `<div class="row worker"><b>${label}${j.current_platform==='pdd'?' '+h(pddName(w.account)):''}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes}${j.scope.fleet?' · 云端核算':' · 有效报价 '+w.valid+' · 过滤数量 '+w.filtered}</small>
     <span class="grow">${h(w.state==='failed'||w.state==='rotated'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}${w.kit&&w.keyword?' · 第 '+Number(w.level)+' 轮 · '+h(w.keyword):''}</span>
@@ -1048,7 +1051,7 @@ async function action(a,v,b) {
       if(drawer.open&&trendData)draw()
       return toast(light?'已切换浅色主题':'已切换深色主题')
     }
-    case 'grade':case 'metric':case 'platform':query[a]=v;return list()
+    case 'grade':case 'edition_type':case 'metric':case 'platform':query[a]=v;return list()
     case 'toggle':if(cloudMode&&v==='watchlist_only'&&!overview?.account)return cloudAuth();query[v]=!query[v];return list()
     case 'preset':{
       if(v==='all')Object.assign(query,{buy_only:false,watchlist_only:false,priced_only:false})

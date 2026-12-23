@@ -68,7 +68,7 @@ class FleetClient:
         return self.pub.enabled and self.pub.mode in ("primary","worker")
 
     async def dispatch(self, scope, grade, kit_ids, platforms):
-        selection = "kit_ids" if scope=="missing_today" and kit_ids else scope if scope in ("kit_ids","watchlist","grade") else "all"
+        selection = "kit_ids" if scope=="missing_today" and kit_ids else scope if scope in ("kit_ids","watchlist","grade","regular","pb_limited") else "all"
         slugs = [k["slug"] for k in _select(selection,grade,kit_ids)]
         return await self.command("start", {"targets":{p:slugs for p in platforms}, "scope":scope})
 
@@ -86,7 +86,7 @@ class FleetClient:
         for lease in self.jobs.keys()-assignments.keys():
             self.cancel(lease)
         with transaction(write=False) as db:
-            ids={r["slug"]:r["id"] for r in db.execute("SELECT slug,id FROM kits WHERE edition_type='regular'")}
+            ids={r["slug"]:r["id"] for r in db.execute("SELECT slug,id FROM kits WHERE edition_type IN ('regular','pb_limited')")}
         for lease,work in assignments.items():
             more = bool(work.get("more", False) or paused)
             if lease not in self.jobs:
@@ -119,6 +119,7 @@ class FleetClient:
     async def tick(self,client):
         primary=self.pub.mode=="primary"
         capacity={p:manager.available_capacity(p) for p in manager.accounts()}
+        capacity["pb_limited"]=1
         reports=[job_report(lease,*job) for lease,job in self.jobs.items()]
         response=await client.post("api/fleet/beat",json=dict(node=self.node,name=self.pub.name,
             primary=primary,capacity=capacity,reports=reports))

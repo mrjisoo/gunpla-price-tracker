@@ -89,7 +89,7 @@ def catalog():
         if fx["source"] in ("manual", "fallback"):
             fx["fetched_at"] = fx["rate_date"]
         default_target = settings["global_target_suan"] if settings["buy_threshold_mode"] == "custom" else fx["suan_rate"]
-        kits = {row["id"]: unpack_kit(row) for row in db.execute("SELECT * FROM kits WHERE edition_type='regular'")}
+        kits = {row["id"]: unpack_kit(row) for row in db.execute("SELECT * FROM kits WHERE edition_type IN ('regular','pb_limited')")}
         models = {}
         match_data = {}
         for key, kit in kits.items():
@@ -97,7 +97,7 @@ def catalog():
                 metric=metric, quotes=[], fx=fx, target_suan=kit["target_suan"],
                 default_target=default_target, xianyu_keyword=search_term(kit, "xianyu"),
                 pdd_keyword=search_term(kit, "pdd"),
-                **{field:kit[field] for field in ("slug","grade","code","name_zh","name_en","series","msrp_jpy")})
+                **{field:kit[field] for field in ("slug","grade","edition_type","code","name_zh","name_en","series","msrp_jpy")})
             match_data[key] = json.dumps(kit, ensure_ascii=False, sort_keys=True)
         demo = set(map(tuple, db.execute("SELECT DISTINCT kit_id,capture_date FROM raw_listings WHERE source_method='demo'")))
         price_key = {"mainstream":"mainstream_price_cny","min":"min_price_cny","low_cluster":"low_cluster_avg_cny"}[metric]

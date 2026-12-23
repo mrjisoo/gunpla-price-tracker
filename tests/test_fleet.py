@@ -41,7 +41,7 @@ def test_cloud_leases_and_progress(tmp_path, monkeypatch):
         with sqlite3.connect(path) as db:
             assert db.execute("SELECT raw,valid FROM units WHERE state='done'").fetchone()==(1,0)
             assert db.execute("SELECT COUNT(*) FROM raw_listings").fetchone()[0]==1
-            payload=db.execute("SELECT payload FROM prices").fetchone()[0]
+            payload=db.execute("SELECT payload FROM prices WHERE slug=?", (result["slug"],)).fetchone()[0]
         assert web.put("/api/publication",content="["+payload+"]",headers={"Content-Type":"application/json"}).status_code==409
         web.post(url+"cancel",json={})
         assert not beat("b",[report])["assignments"]

@@ -248,7 +248,7 @@ def search_term(kit, platform):
 
 
 def _install_wiki(db):
-    marker = "_wiki_names_v1"
+    marker = "_wiki_names_v2"
     if db.execute("SELECT 1 FROM app_settings WHERE key=?",(marker,)).fetchone():
         return
     for slug, entry in _wiki().items():
@@ -284,7 +284,7 @@ def seed_catalog_if_needed() -> int:
         existing = {row[0] for row in db.execute("SELECT slug FROM kits")}
         added = 0
         for item in entries:
-            if item.get("edition_type","regular")=="regular" and item["slug"] not in existing:
+            if item.get("edition_type","regular") in ("regular","pb_limited") and item["slug"] not in existing:
                 _insert_kit(db, Kit.model_validate(item))
                 added += 1
         _install_wiki(db)
@@ -309,7 +309,7 @@ def update_kit(kit_id: int, changes: dict) -> dict:
 
 def delete_kit(kit_id: int) -> bool:
     with transaction() as db:
-        return bool(db.execute("DELETE FROM kits WHERE edition_type='regular' AND id=?", (kit_id,)).rowcount)
+        return bool(db.execute("DELETE FROM kits WHERE edition_type IN ('regular','pb_limited') AND id=?", (kit_id,)).rowcount)
 
 
 def match_kit_by_query(query: str) -> dict | None:
@@ -318,7 +318,7 @@ def match_kit_by_query(query: str) -> dict | None:
         return None
     candidates = []
     with transaction(write=False) as db:
-        for row in db.execute("SELECT * FROM kits WHERE edition_type='regular'"):
+        for row in db.execute("SELECT * FROM kits WHERE edition_type IN ('regular','pb_limited')"):
             kit = unpack_kit(row)
             if any(
                 key == normalize(kit[k])
@@ -366,7 +366,7 @@ def list_kits(
             unpack_kit(r)
             for r in db.execute(
                 """
-            SELECT * FROM kits WHERE edition_type='regular' AND (? IS NULL OR id=?) AND (?='all' OR grade=?)
+            SELECT * FROM kits WHERE edition_type IN ('regular','pb_limited') AND (? IS NULL OR id=?) AND (?='all' OR grade=?)
             AND (?='all' OR edition_type=?) AND (?=0 OR is_watchlist=1)
         """,
                 (kit_id, kit_id, grade, grade, edition_type, edition_type, watchlist_only),
@@ -376,7 +376,7 @@ def list_kits(
             """
             WITH recent AS (
                 SELECT *, row_number() OVER (PARTITION BY kit_id,platform ORDER BY snapshot_date DESC) AS rn
-                FROM daily_price_snapshots WHERE kit_id IN (SELECT id FROM kits WHERE edition_type='regular') AND (? IS NULL OR kit_id=?) AND snapshot_date<=?
+                FROM daily_price_snapshots WHERE kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited')) AND (? IS NULL OR kit_id=?) AND snapshot_date<=?
             ) SELECT * FROM recent WHERE rn=1 OR (platform=? AND snapshot_date>=?)
         """,
             (kit_id, kit_id, week[-1], platform, week[0]),
@@ -392,7 +392,7 @@ def list_kits(
             WITH latest_day AS (
                 SELECT kit_id, platform, max(snapshot_date) AS snap_day
                 FROM daily_price_snapshots
-                WHERE kit_id IN (SELECT id FROM kits WHERE edition_type='regular') AND (? IS NULL OR kit_id=?) AND platform IN ('xianyu','pdd') AND valid_count > 0
+                WHERE kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited')) AND (? IS NULL OR kit_id=?) AND platform IN ('xianyu','pdd') AND valid_count > 0
                 GROUP BY kit_id, platform
             )
             SELECT r.kit_id, r.platform, r.price_cny, r.title, r.item_url, r.in_low_cluster
@@ -448,6 +448,7 @@ def list_kits(
             fx_suan=fx,
             suan_delta=round(value - fx, 2) if value is not None else None,
             buy_signal=signal,
+            all_buy_signal=buy_signal((snaps.get("all") or {}).get(metric + "_suan"), kit, settings, fx),
             sparkline=prices[1:],
             price_delta_7d=delta,
             xianyu_url=build_xianyu_url(search_term(kit, "xianyu"), key),

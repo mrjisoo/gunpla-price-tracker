@@ -107,6 +107,8 @@ def report_work(db, beat, report, now):
 
 def claim(db, beat, run, now):
     assignments=[]
+    regular_only = " AND slug NOT IN (SELECT slug FROM kits WHERE edition_type='pb_limited')"
+    eligible = "" if beat.capacity.get("pb_limited") else regular_only
     online_peers = [
         (r["node"], json.loads(r["capacity"]))
         for r in db.execute("SELECT node, capacity FROM peers WHERE seen>=?", (now-LEASE,))
@@ -116,7 +118,12 @@ def claim(db, beat, run, now):
             AND state IN ('running','paused','waiting_human') ORDER BY id""",(beat.node,platform)).fetchall()
         slots = max(0, int(beat.capacity.get(platform, 0)))
         target = max(2, slots * 2)
-        online = sum(cap.get(platform, 0) > 0 for _, cap in online_peers)
+        regular_pending = db.execute(
+            "SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'" + regular_only,
+            (run["id"],platform),
+        ).fetchone()[0] if run else 0
+        online = sum(cap.get(platform, 0) > 0 and bool(regular_pending or cap.get("pb_limited"))
+                     for _, cap in online_peers)
         busy_nodes = {
             r[0] for r in db.execute(
                 """SELECT DISTINCT node FROM units WHERE platform=? AND node IS NOT NULL
@@ -127,21 +134,21 @@ def claim(db, beat, run, now):
         other_idle = sum(
             1 for node, cap in online_peers
             if node != beat.node and cap.get(platform, 0) > 0 and node not in busy_nodes
+            and bool(regular_pending or cap.get("pb_limited"))
         )
         if busy:
             lease = busy[0]["lease"]
             slugs = [r["slug"] for r in busy]
             if run and run["state"] == "running" and slots > 0 and len(busy) < target:
                 pending = db.execute(
-                    "SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'",
+                    "SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'" + eligible,
                     (run["id"], platform),
                 ).fetchone()[0]
                 add_cap = max(0, pending - other_idle) if other_idle > 0 else pending
                 add_size = min(target - len(busy), add_cap)
                 if add_size > 0:
                     batch = db.execute(
-                        """SELECT id,slug FROM units WHERE run=? AND platform=? AND state='queued'
-                           ORDER BY id LIMIT ?""",
+                        "SELECT id,slug FROM units WHERE run=? AND platform=? AND state='queued'" + eligible + " ORDER BY id LIMIT ?",
                         (run["id"], platform, add_size),
                     ).fetchall()
                     db.executemany(
@@ -151,7 +158,7 @@ def claim(db, beat, run, now):
                     )
                     slugs.extend(r["slug"] for r in batch)
             remaining = db.execute(
-                "SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'",
+                "SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'" + eligible,
                 (run["id"], platform),
             ).fetchone()[0] if run else 0
             more = bool(run and run["state"] in ("running", "paused") and remaining > 0)
@@ -159,12 +166,11 @@ def claim(db, beat, run, now):
             continue
         if not slots or not run or run["state"]!="running":
             continue
-        pending = db.execute("SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'",
+        pending = db.execute("SELECT count(*) FROM units WHERE run=? AND platform=? AND state='queued'" + eligible,
                              (run["id"],platform)).fetchone()[0]
         fair = (pending+max(online,1)-1)//max(online,1)
         size = min(target, fair)
-        batch = db.execute("""SELECT id,slug FROM units WHERE run=? AND platform=? AND state='queued'
-                             ORDER BY id LIMIT ?""",(run["id"],platform,size)).fetchall()
+        batch = db.execute("SELECT id,slug FROM units WHERE run=? AND platform=? AND state='queued'" + eligible + " ORDER BY id LIMIT ?",(run["id"],platform,size)).fetchall()
         if batch:
             lease=uuid4().hex
             db.executemany("""UPDATE units SET state='running',node=?,lease=?,until=?,attempts=attempts+1
@@ -210,6 +216,10 @@ def router(path, auth):
                     targets -= priced
             if not targets:
                 raise HTTPException(422,"没有符合条件的模型")
+            pb_slugs = {r[0] for r in db.execute("SELECT slug FROM kits WHERE edition_type='pb_limited'")}
+            for platform in {p for p,slug in targets if slug in pb_slugs}:
+                if not any(c.get(platform,0)>0 and c.get("pb_limited") for c in capacities):
+                    raise HTTPException(409,"暂无支持 PB 网限的采集端，请更新采集端")
             for platform in {p for p,_ in targets}:
                 if not any(c.get(platform,0)>0 for c in capacities):
                     raise HTTPException(409,("闲鱼" if platform=="xianyu" else "拼多多")+"暂无空闲采集端")

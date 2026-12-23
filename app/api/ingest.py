@@ -85,7 +85,7 @@ def export_quotes(format: Literal["csv","json"]="csv", scope: Literal["valid","a
                    r.captured_at,r.source_method,r.title,r.price_cny,r.seller_name,r.item_url,
                    r.condition_tag,r.status,r.filter_reason
             FROM raw_listings r JOIN kits k ON k.id=r.kit_id
-            WHERE k.edition_type='regular' AND (?='all' OR r.status='valid')
+            WHERE k.edition_type IN ('regular','pb_limited') AND (?='all' OR r.status='valid')
               AND (?='all' OR r.platform=?) ORDER BY r.captured_at,r.id
         """,(scope,platform,platform))]
     if not rows:
@@ -153,7 +153,7 @@ def _import(rows: list[dict], source: str, skip: bool, paste: Paste | None = Non
                 key, day = paste.kit_id, paste.capture_date or day
             elif not key:
                 ids = db.execute(
-                    """SELECT id FROM kits WHERE edition_type='regular' AND (? IS NULL OR slug=?)
+                    """SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited') AND (? IS NULL OR slug=?)
                        AND (? IS NULL OR code=? COLLATE NOCASE)""",
                     (slug or None, slug, code or None, code),
                 ).fetchall()
