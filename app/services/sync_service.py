@@ -123,6 +123,7 @@ class Active:
 
 class SyncManager:
     def __init__(self) -> None:
+        self.fleet = None
         self.active: dict[str, Active] = {}
         self.next_search = {}
         self.scheduler: AsyncIOScheduler | None = None
@@ -146,6 +147,12 @@ class SyncManager:
                                    id="daily", replace_existing=True)
 
     async def daily(self) -> None:
+        if self.fleet and self.fleet.distributed:
+            if self.fleet.pub.mode=="primary":
+                self.trigger_sync("fx_only")
+                if settings_service.get_settings()["daily_edge_enabled"]:
+                    await self.fleet.dispatch("watchlist","all",[],["xianyu","pdd"])
+            return
         self.trigger_sync("daily_all")
 
     async def stop(self) -> None:
@@ -428,7 +435,7 @@ class SyncManager:
         except Exception as exc:
             update_job(key, status="failed", message=str(exc)[:250])
 
-    def trigger_sync(self, mode, scope="watchlist", grade="all", kit_ids=None, platforms=None, start_paused=False):
+    def trigger_sync(self, mode, scope="watchlist", grade="all", kit_ids=None, platforms=None, start_paused=False, fleet=False):
         settings = settings_service.get_settings()
         config = self.accounts()
         rotation_mode = settings.get("account_rotation_mode", "on_failure")
@@ -498,7 +505,7 @@ class SyncManager:
         batch = str(uuid4())
         for p, source, accounts, kits in plans:
             info = dict(scope=scope, grade=grade, kit_ids=kit_ids or [], platforms=[p],
-                        batch=batch, source=source, plan=[k["id"] for k in kits])
+                        batch=batch, source=source, fleet=fleet, plan=[k["id"] for k in kits])
             a = Active(mode, source=="edge_playwright", platform=p,
                        accounts=set(accounts) if source=="edge_playwright" else set(), scope=info)
             if start_paused:
@@ -545,7 +552,7 @@ class SyncManager:
         a.last_tick = tick if state=="running" else None
         a.scope["elapsed"] = elapsed
         info = a.scope | dict(workers=workers, searched=total, quotes=count, valid=valid, filtered=filtered, errors=errors)
-        message = f"已搜索 {total} · 原始报价 {count} · 有效报价 {valid} · 过滤数量 {filtered}" + (f" · {errors} 次异常" if errors else "")
+        message = (f"已搜索 {total} · 原始报价 {count} · 云端核算" if a.scope.get("fleet") else f"已搜索 {total} · 原始报价 {count} · 有效报价 {valid} · 过滤数量 {filtered}") + (f" · {errors} 次异常" if errors else "")
         if a.platform=="pdd":
             reasons=list(dict.fromkeys(w.get("diagnostic") or w.get("prompt") for w in workers
                                        if w.get("diagnostic") or w.get("prompt")))
@@ -726,10 +733,23 @@ class SyncManager:
                             in_flight = None
                             stats = dict(raw=0, valid=0, filtered=0)
                             checkpoint = (key,kit["id"],json.dumps(terms,ensure_ascii=False))
-                            if successful and not rows:
+                            if a.scope.get("fleet") and (successful or rows):
+                                from ..publisher import public_item_url
+                                from ..schemas import Listing
+                                items = []
+                                for raw in rows:
+                                    item = Listing.model_validate(raw).model_dump()
+                                    item["item_url"] = public_item_url(item["item_url"] or "", a.platform)
+                                    items.append(item)
+                                with transaction() as db:
+                                    db.execute("INSERT INTO fleet_outbox VALUES (?,?,?,?)",
+                                               (key, kit["id"], date.today().isoformat(), json.dumps(items)))
+                                    db.execute("INSERT INTO sync_checks VALUES (?,?,?)",checkpoint)
+                                stats["raw"] = len(items)
+                            elif successful and not rows:
                                 with transaction() as db:
                                     db.execute("INSERT INTO sync_checks VALUES (?,?,?)",checkpoint)
-                            if rows:
+                            elif rows:
                                 # Commit one result atomically before advancing the platform counter.
                                 stats = pricing_engine.ingest_listings(kit["id"], a.platform, rows, source, checkpoint=checkpoint)["batch_stats"]
                                 if a.uses_edge and current_acct==1 and not w.get("bound"):
@@ -848,7 +868,7 @@ class SyncManager:
             a.confirms[account].set()
         return self._report(job_id,a)
 
-    def trigger_auto_on_open(self, platform: str = "xianyu") -> dict:
+    def trigger_auto_on_open(self, platform: str = "xianyu", plan_only=False) -> dict:
         settings = settings_service.get_settings()
         if not settings.get("auto_sync_on_open", True):
             return {"triggered": False, "reason": "disabled"}
@@ -879,6 +899,8 @@ class SyncManager:
         ]
         if not missing:
             return {"triggered": False, "reason": "up_to_date"}
+        if plan_only:
+            return {"missing":missing}
         job = self.trigger_sync(
             mode="auto", scope="kit_ids", kit_ids=missing, platforms=[platform]
         )

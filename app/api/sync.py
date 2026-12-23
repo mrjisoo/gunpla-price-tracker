@@ -34,6 +34,17 @@ async def open_login(platform: Literal["xianyu", "pdd", "both"] = "xianyu", acco
 
 @router.post("/auto-on-open")
 async def auto_on_open(platform: Platform = "xianyu") -> dict:
+    if manager.fleet and manager.fleet.distributed:
+        if manager.fleet.pub.mode=="worker":
+            return {"triggered":False,"reason":"worker"}
+        plan=manager.trigger_auto_on_open(platform,plan_only=True)
+        if "missing" not in plan:
+            return plan
+        try:
+            await manager.fleet.dispatch("missing_today","all",plan["missing"],[platform])
+        except ValueError:
+            return {"triggered":False,"reason":"busy"}
+        return {"triggered":True,"count":len(plan["missing"]),"fleet":True}
     return manager.trigger_auto_on_open(platform)
 
 
@@ -42,6 +53,11 @@ async def trigger(data: Trigger) -> dict:
     if data.scope == "grade" and data.grade == "all":
         raise ValueError("请选择系列")
     try:
+        if manager.fleet and manager.fleet.distributed and data.mode!="fx_only":
+            if data.mode=="daily_all":
+                manager.trigger_sync("fx_only")
+            state=await manager.fleet.dispatch(data.scope,data.grade,data.kit_ids,data.platforms)
+            return {"fleet":True,"run":state["run"]}
         return manager.trigger_sync(**data.model_dump())
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc

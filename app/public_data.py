@@ -19,10 +19,38 @@ class Quote(BaseModel):
     platform: Literal["all", "xianyu", "pdd"]
     day: date
     updated_at: datetime
-    price: float = Field(gt=0)
-    minimum: float = Field(gt=0)
-    count: int = Field(gt=0)
+    price: float | None = Field(gt=0)
+    minimum: float | None = Field(gt=0)
+    count: int = Field(ge=0)
     signal: Literal["BUY_NOW", "WATCH", "HIGH", "NO_DATA"]
+    mainstream: float | None = None
+    low_cluster: float | None = None
+    fx_suan: float | None = None
+
+
+class PublicSample(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    id: int
+    platform: Literal["xianyu", "pdd"]
+    capture_date: date
+    captured_at: datetime
+    source_method: str
+    title: str
+    price_cny: float
+    seller_name: str = ""
+    item_url: str = ""
+    status: str
+    filter_reason: str = ""
+    in_low_cluster: bool = False
+    confidence: int | None = None
+    evidence: str = ""
+
+
+class PublicFX(BaseModel):
+    rate_date: date
+    suan_rate: float
+    source: str
+    fetched_at: str
 
 
 class ModelPrice(BaseModel):
@@ -35,7 +63,13 @@ class ModelPrice(BaseModel):
     series: str
     msrp_jpy: int
     metric: Literal["mainstream", "low_cluster", "min"]
-    quotes: list[Quote] = Field(max_length=90)
+    quotes: list[Quote]
+    fx: PublicFX | None = None
+    target_suan: float | None = None
+    default_target: float | None = None
+    xianyu_keyword: str = ""
+    pdd_keyword: str = ""
+    samples: list[PublicSample] = Field(default_factory=list)
 
     def digest(self):
         return hashlib.sha256(self.model_dump_json().encode()).hexdigest()

@@ -715,3 +715,46 @@ header nav .icon{stroke-width:1.7}
  .pref-scroll .account-panel .row small{flex-basis:100%;order:2}
  .pref-scroll .account-panel>.space{padding:12px}
 }
+
+/* Cloud model details */
+body[data-role="cloud"] #drawer {
+  margin: auto;
+  inset: 0;
+  width: min(980px, 94vw);
+  height: auto;
+  max-height: 90dvh;
+  border-radius: 22px;
+  overscroll-behavior: contain;
+  animation: none;
+  box-shadow: 0 22px 80px #07152b38;
+}
+body[data-role="cloud"] #drawer::backdrop { background: #07152b66; }
+body[data-role="cloud"] #drawer .head { padding: 12px 20px; }
+body[data-role="cloud"] #drawer .head button { flex-shrink: 0; }
+body[data-role="cloud"] #audit :is(th,td) { padding: 10px 12px; }
+body[data-role="cloud"] #audit th:first-child { width: 108px; }
+body[data-role="cloud"] #audit th:nth-child(3) { width: 175px; }
+body[data-role="cloud"] #audit th:last-child { width: 170px; }
+body[data-role="cloud"] #audit td:last-child small { font-variant-numeric: tabular-nums; white-space: nowrap; }
+body[data-role="cloud"] #audit .sample-title,
+body[data-role="cloud"] #audit .sample-title a { word-break: normal; white-space: normal; }
+body[data-role="cloud"] #audit .sample-seller { display: inline-block; max-width: 65%; vertical-align: middle; }
+body[data-role="cloud"] #audit .expand-title { margin-left: 10px; color: var(--cyan); vertical-align: middle; }
+@container (max-width:680px) {
+  body[data-role="cloud"] #audit td { padding: 0; }
+  body[data-role="cloud"] #audit tr { grid-template-columns: 85px minmax(0,1fr); gap: 5px 8px; }
+  body[data-role="cloud"] #audit td:nth-child(3) small { display: inline; margin-left: 6px; }
+  body[data-role="cloud"] #audit td:last-child { grid-column: 1/-1; color: var(--dim); }
+}
+@media (max-width:740px) {
+  body[data-role="cloud"] #drawer { width: 96vw; max-height: 94dvh; border-radius: 16px; }
+  body[data-role="cloud"] #drawer :is(.head,.content,article) { padding: 12px; }
+  body[data-role="cloud"] #drawer .cover-detail { height: 160px; }
+  body[data-role="cloud"] #drawer #chart { height: 250px; }
+}
+
+#uploadSettings { margin: 0; }
+#uploadSettings fieldset { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+#uploadSettings input:is([type=url],[type=password]) { width: min(72%,390px); text-align: left; }
+#uploadSettings .primary { margin-left: auto; }
+#uploadSettings output { display: block; margin: 6px 4px; font-size: 13px; color: var(--cyan); }

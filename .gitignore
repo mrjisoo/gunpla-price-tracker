@@ -17,6 +17,9 @@ __pycache__/
 *.db-shm
 *.log
 .env
+.env.*
+!.env.example
+/deploy-cloud/
 
 # OS & editor junk
 .DS_Store

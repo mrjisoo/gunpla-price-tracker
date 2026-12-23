@@ -4,13 +4,15 @@ import sqlite3
 from contextlib import asynccontextmanager
 from datetime import date
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from .publisher import Publisher
+from .fleet_client import FleetClient
+from typing import Literal
 from .api import ingest, kits, settings, sync
 from .db import HOST, PORT, ROOT, init_db, transaction
 from .services import catalog_service, fx_service
@@ -31,10 +33,14 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(fx_service.refresh_rate)
     manager.start()
     app.state.publisher = publisher
+    publisher.fleet = FleetClient(publisher)
+    manager.fleet = publisher.fleet
     publisher.start()
     try:
         yield
     finally:
+        await publisher.fleet.stop()
+        manager.fleet = None
         await manager.stop()
         await publisher.stop()
 
@@ -77,4 +83,61 @@ def index():
 
 @app.get("/api/publication")
 def publication():
-    return app.state.publisher.status
+    return app.state.publisher.config()
+
+class UploadSettings(BaseModel):
+    url: str
+    enabled: bool
+    mode: Literal["solo","primary","worker"] = "solo"
+    name: str = Field(default="采集端", min_length=1,max_length=40,pattern=r"^[a-zA-Z0-9一-龥 _.-]+$")
+    interval: int
+    token: SecretStr = SecretStr("")
+
+
+def local_publisher(request: Request):
+    origin = request.headers.get("origin")
+    if (request.url.hostname not in ("127.0.0.1", "localhost", "::1", "testserver")
+            or origin and origin != str(request.base_url).rstrip("/")
+            or request.headers.get("content-type", "").split(";")[0] != "application/json"):
+        raise HTTPException(403, "请在本地采集端操作")
+    return request.app.state.publisher
+
+
+@app.put("/api/publication")
+async def save_publication(data: UploadSettings, request: Request):
+    return await local_publisher(request).configure(data)
+
+
+@app.post("/api/publication/test")
+async def test_publication(data: UploadSettings, request: Request):
+    publisher = local_publisher(request)
+    address, token = publisher.resolve(data)
+    if not address:
+        raise ValueError("请填写上传网点")
+    try:
+        async with publisher.client(address, token) as client:
+            items = await publisher.manifest(client)
+    except Exception as exc:
+        raise HTTPException(502, publisher.describe(exc)) from None
+    return {"count": len(items)}
+
+
+@app.post("/api/publication/full")
+async def full_publication(request: Request):
+    return await local_publisher(request).full()
+
+@app.get("/api/fleet")
+async def fleet_view(request: Request):
+    pub=request.app.state.publisher
+    return dict(pub.fleet.view, mode=pub.mode,enabled=pub.enabled,error=pub.fleet.error,node=pub.fleet.node)
+
+
+@app.post("/api/fleet/{action}")
+async def fleet_control(action: Literal["start","pause","resume","cancel"], data:dict, request:Request):
+    pub=local_publisher(request)
+    if not pub.fleet.distributed:
+        raise ValueError("请先启用云端采集")
+    if action=="start":
+        plan=sync.Trigger.model_validate(data)
+        return await pub.fleet.dispatch(plan.scope,plan.grade,plan.kit_ids,plan.platforms)
+    return await pub.fleet.command(f"control/{int(data['id'])}/{action}",{})

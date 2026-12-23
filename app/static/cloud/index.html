@@ -3,27 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>高达胶价雷达 · 模型行情</title>
-<link rel="icon" href="/antenna.svg">
-<link rel="stylesheet" href="/ui/site.css">
-<script type="module" src="/ui/site.js"></script>
+<title>高达胶价雷达</title>
+<link rel="icon" href="/static/antenna.svg">
+<link rel="stylesheet" href="/static/styles.css?v=center2">
+<script defer src="/static/vendor/echarts.min.js"></script>
+<script type="module" src="/static/app.js?v=center3"></script>
 </head>
-<body>
-<header><div class="wrap bar"><img src="/antenna.svg" width="34" alt=""><strong>高达胶价雷达</strong><small id="user"></small><button id="account">登录 / 注册</button></div></header>
+<body data-role="cloud">
+<header><div class="wrap row">
+<img src="/static/antenna.svg" width="37" height="37" alt=""><h1 class="grow">高达胶价雷达</h1>
+<nav class="row"><button data-a="theme" aria-label="切换主题"></button><button id="cloudAccount" data-a="cloudAccount" data-icon="person">登录 / 注册</button></nav></div></header>
 <main class="wrap">
-<section class="hero"><h1>模型行情</h1><div id="summary">正在加载行情…</div><small id="time"></small></section>
-<div class="bar tools"><div id="tabs"><button data-type="all" class="active">全部模型</button><button data-type="buy">当前好价</button><button data-type="star">我的关注</button></div>
-<input type="search" id="query" placeholder="搜索模型、编号或系列" aria-label="搜索模型">
-<select id="grade" aria-label="等级"><option value="">全部等级</option><option>RG</option><option>MG</option><option>PG</option></select>
-<select id="platform" aria-label="平台"><option value="all">综合报价</option><option value="xianyu">闲鱼</option><option value="pdd">拼多多</option></select></div>
-<div id="list"></div><p id="empty"></p>
+<div class="hero"><div class="eyebrow">GUNPLA &nbsp; / &nbsp; PRICE TRACKER</div><h2>价格监控 <span id="preview" hidden>含演示报价</span></h2>
+<div id="rate"></div><button class="primary" data-a="cloudRefresh" data-icon="sync">刷新行情</button></div>
+<div id="cards"></div>
+
+<div id="jobs"></div>
+<section id="board">
+<div class="row controls"><h2>模型库</h2><small id="matchCount" class="grow"></small>
+<input id="search" type="search" placeholder="搜索名称、编号或系列" aria-label="搜索模型">
+<div class="layout-switch" role="group" aria-label="布局">
+<button data-a="layout" data-v="grid" aria-label="卡片布局" title="卡片布局"><svg viewBox="0 0 20 20" fill="currentColor"><rect x="2" y="2" width="7" height="7" rx="1.5"/><rect x="11" y="2" width="7" height="7" rx="1.5"/><rect x="2" y="11" width="7" height="7" rx="1.5"/><rect x="11" y="11" width="7" height="7" rx="1.5"/></svg></button>
+<button data-a="layout" data-v="list" aria-label="列表布局" title="列表布局"><svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 4h1m4 0h9M3 10h1m4 0h9M3 16h1m4 0h9"/></svg></button></div>
+</div>
+<div class="row toolbar"><div id="grades" class="row grow"></div>
+<select id="sort" aria-label="排序"><option value="suan_asc">几算从低到高</option><option value="suan_delta_asc">低于汇率最多</option><option value="price_asc">价格从低到高</option><option value="drop_7d_desc">7日跌幅最大</option><option value="msrp_desc">发售价从高到低</option><option value="code_asc">按编号</option></select><button id="filterBtn" aria-expanded="false" data-a="filters"><svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>筛选</button></div>
+<div class="row controls" id="filters" hidden></div>
+<div id="gallery" hidden></div><div id="tableView" class="scroll" hidden><table class="market"><thead><tr><th>关注</th><th>模型名称</th><th>版本</th><th>税前定价</th><th>汇率折算</th><th id="best">最优报价</th><th>7 日趋势</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<footer class="row" id="pages"></footer>
+</section>
 </main>
-<dialog id="auth"><button class="close" aria-label="关闭">×</button><h2>登录</h2>
-<form id="credentials">
-<label>用户名<input required name="name" minlength="3" maxlength="32" autocomplete="username" placeholder="3–32 位中英文、数字或下划线"></label>
-<label>密码<input required name="password" minlength="10" maxlength="128" type="password" autocomplete="current-password" placeholder="至少 10 位"></label>
-<p role="alert"></p><button class="active">登录</button></form>
-<button id="switch">创建新账户</button></dialog>
-<dialog id="detail"><button class="close" aria-label="关闭">×</button><h2></h2><section></section></dialog>
-<div role="status" id="notice" hidden></div>
+<dialog id="drawer"></dialog><dialog id="modal"></dialog>
 </body></html>

@@ -7,6 +7,9 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
+from . import cloud_views
+from . import fleet
 from threading import BoundedSemaphore
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -49,6 +52,9 @@ def session_id(request):
     return hashlib.sha256(request.cookies.get(COOKIE, "").encode()).hexdigest()
 
 
+from . import cloud_pricing
+from .db import init_db
+
 def create_cloud():
     token = sync_token()
     path = Path(os.getenv("GUNPLA_CLOUD_DB") or ROOT / "data/cloud.db")
@@ -56,8 +62,15 @@ def create_cloud():
 
     @asynccontextmanager
     async def startup(app):
+        init_db(path)
         with transaction(path) as db:
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + fleet.SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            cloud_pricing.setup(db)
+            for unit in db.execute("SELECT * FROM units WHERE payload IS NOT NULL").fetchall():
+                valid = cloud_pricing.merge(db,unit["platform"],fleet.Result.model_validate_json(unit["payload"]))
+                if valid is not None:
+                    db.execute("UPDATE units SET payload=NULL,valid=? WHERE id=?",(valid,unit["id"]))
         yield
 
     app = FastAPI(lifespan=startup, docs_url=None, redoc_url=None, openapi_url=None)
@@ -87,6 +100,8 @@ def create_cloud():
                                       ("Bearer " + token).encode()):
             raise HTTPException(401, "同步认证失败")
 
+    app.include_router(fleet.router(path, collector))
+
     @app.get("/api/publication", dependencies=[Depends(collector)])
     def manifest():
         with transaction(path, write=False) as db:
@@ -94,10 +109,12 @@ def create_cloud():
                     for slug, payload in db.execute("SELECT slug,payload FROM prices")}
 
     @app.put("/api/publication", dependencies=[Depends(collector)])
-    def publish(models: list[ModelPrice]):
+    def publish(models: list[ModelPrice], request: Request):
         if not 1 <= len(models) <= 20:
             raise HTTPException(422, "每批需包含 1 至 20 款模型")
         with transaction(path) as db:
+            if any(db.execute("SELECT 1 FROM cloud_owned WHERE slug=?", (m.slug,)).fetchone() for m in models):
+                raise HTTPException(409,"云端已接管报价，请切换为云端采集模式")
             db.executemany("""INSERT INTO prices VALUES(?,?) ON CONFLICT(slug)
                               DO UPDATE SET payload=excluded.payload""",
                            [(m.slug, m.model_dump_json()) for m in models])
@@ -175,8 +192,9 @@ def create_cloud():
                 return Response(status_code=304, headers={"ETag": etag})
             response.headers["ETag"] = etag
             models = []
-            for row in db.execute("SELECT payload FROM prices"):
+            for row in db.execute("SELECT json_remove(payload,'$.samples') FROM prices"):
                 item = json.loads(row[0])
+                item.pop("samples", None)
                 latest = {}
                 for q in item.pop("quotes"):
                     latest.setdefault(q["platform"], q)
@@ -191,10 +209,58 @@ def create_cloud():
                 raise HTTPException(404, "未找到模型")
             return json.loads(row[0])["quotes"]
 
+    def viewer(db, request):
+        user = account(db, request)
+        stars = set(r[0] for r in db.execute("SELECT slug FROM watches WHERE user_id=?", (user["id"],))) if user else set()
+        return stars, user["name"] if user else None
+
+    @app.get("/api/overview")
+    def dashboard(request: Request):
+        with transaction(path, write=False) as db:
+            stars, name = viewer(db, request)
+            return cloud_views.overview(cloud_views.models(db), stars, name)
+
+    @app.get("/api/kits")
+    def kits(request: Request, grade: str = "all", platform: Literal["all","xianyu","pdd"] = "all",
+             metric: Literal["min","mainstream","low_cluster"] | None = None, buy_only: bool = False,
+             watchlist_only: bool = False, priced_only: bool = False, q: str = "",
+             sort: Literal["suan_asc","suan_delta_asc","price_asc","drop_7d_desc","msrp_desc","code_asc"] = "suan_asc"):
+        with transaction(path, write=False) as db:
+            stars, _ = viewer(db, request)
+            return cloud_views.list_kits(cloud_views.models(db),stars,grade,platform,metric,buy_only,watchlist_only,priced_only,q,sort)
+
+    def read_model(db, kit_id):
+        model = cloud_views.model_by_id(db, kit_id)
+        if model is None:
+            raise HTTPException(404, "未找到模型")
+        return model
+
+    @app.get("/api/kits/{kit_id}")
+    def detail(kit_id: int, request: Request):
+        with transaction(path, write=False) as db:
+            stars, _ = viewer(db, request)
+            return cloud_views.project(read_model(db,kit_id),kit_id,stars)
+
+    @app.get("/api/kits/{kit_id}/trend")
+    def trend(kit_id: int, days: Literal["all","14","30","90"] = "30"):
+        with transaction(path,write=False) as db:
+            return cloud_views.trend(read_model(db,kit_id),days if days=="all" else int(days))
+
+    @app.get("/api/kits/{kit_id}/samples")
+    def samples(kit_id: int, date: str | None = None, platform: Literal["all","xianyu","pdd"] = "all"):
+        with transaction(path,write=False) as db:
+            return cloud_views.samples(read_model(db,kit_id),date,platform)
+
     @app.get("/")
     def home():
         return FileResponse(static / "cloud/index.html")
 
+    @app.get("/static/{asset}")
+    def shared_asset(asset: Literal["app.js","styles.css","hero.png","antenna.svg"]):
+        return FileResponse(static / asset)
+
+    app.mount("/static/vendor", StaticFiles(directory=static / "vendor"))
+    app.mount("/static/covers", StaticFiles(directory=static / "covers"))
     app.mount("/ui", StaticFiles(directory=static / "cloud"))
     app.mount("/covers", StaticFiles(directory=static / "covers"))
 

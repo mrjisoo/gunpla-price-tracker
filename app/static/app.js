@@ -1,5 +1,6 @@
 const $ = selector => document.querySelector(selector)
 const modal = $('#modal'), drawer = $('#drawer')
+const cloudMode = document.body.dataset.role === 'cloud'
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
 })[c])
@@ -57,7 +58,7 @@ const fail = e => toast(e.message || '操作失败，请重试',true)
 async function api(url,method='GET',data) {
   const file = data instanceof FormData
   const res = await fetch(url,{method,headers:file?{}:{'Content-Type':'application/json'},
-    body:file?data:JSON.stringify(data)}).catch(()=>{throw Error('无法连接本地服务，请检查启动窗口')})
+    body:file?data:JSON.stringify(data)}).catch(()=>{throw Error(cloudMode?'无法连接服务器，请稍后重试':'无法连接本地服务，请检查启动窗口')})
   const result = await res.json().catch(()=>null)
   if (!res.ok || !result) {
     const msg = result?.detail
@@ -88,6 +89,7 @@ function summary() {
   syncCards()
 
   $('#preview').hidden=!o.has_demo
+  if(cloudMode) $('#cloudAccount').textContent=o.account?'账户 · '+o.account:'登录 / 注册'
 }
 function syncCards() {
   const mode=query.watchlist_only&&!query.buy_only?'watched':query.buy_only?'deals':query.priced_only&&!query.watchlist_only?'priced':!query.buy_only&&!query.watchlist_only&&!query.priced_only?'all':''
@@ -103,7 +105,7 @@ function controls() {
     segment('metric',metrics,query.metric)+'<div class="grow"></div>'+
 
     Object.entries({buy_only:'只看好价',watchlist_only:'只看关注',priced_only:'仅看有报价'}).map(([key,label])=>btn('toggle',label,key,'chip '+(query[key]?'active':''))).join('')
-  $('#filters').insertAdjacentHTML('beforeend',btn('autoPage','抓当前页闲鱼','','accent'))
+  if(!cloudMode) $('#filters').insertAdjacentHTML('beforeend',btn('autoPage','抓当前页闲鱼','','accent'))
   $('#best').textContent=(platform[query.platform]||'最优')+metrics[query.metric]
 }
 function spark(k) {
@@ -265,7 +267,7 @@ function detailHeader() {
     税前 ${money(kit.msrp_jpy)} JPY <strong class="cyan">当前汇率折合 ¥${fixed(kit.fx_suan*kit.msrp_jpy/100)}</strong>
     ${kit.target_suan?tag('目标 '+fixed(kit.target_suan)+' 算','gold'):''}</div>
     <p>${h(kit.name_en)} · ${h(kit.series)} ${h(kit.msrp_note)}</p>
-    <div class="row">${btn('edit','编辑模型')}${btn('autoOne','抓闲鱼',kit.id,'accent')}${btn('autoPddOne','抓拼多多',kit.id)}${links(kit)}</div><div class="row space"><div class="quote">${quote(kit,'xianyu')}</div><div class="quote">${quote(kit,'pdd')}</div></div>`
+    <div class="row">${cloudMode?'':btn('edit','编辑模型')+btn('autoOne','抓闲鱼',kit.id,'accent')+btn('autoPddOne','抓拼多多',kit.id)}${links(kit)}</div><div class="row space"><div class="quote">${quote(kit,'xianyu')}</div><div class="quote">${quote(kit,'pdd')}</div></div>`
 }
 async function detail(id) {
   const item=await api(`/api/kits/${id}`)
@@ -273,15 +275,17 @@ async function detail(id) {
   dispose()
   kit=item
   Object.assign(view,{measure:query.metric,date:'',source:'all',tab:'valid'})
-  show(kit.name_zh,`<div id="summary"></div>
+  const detailBody=`<div id="summary"></div>
     <article><h3>每日价格趋势</h3><div id="chartTools" class="row"></div><div id="chart"></div></article>
-    <article><h3>报价样本核验</h3><div id="audit"></div></article>
-    <details class="minor-entry"><summary>人工补录 / 纠错（一般无需使用）</summary>${segment('entryMode',{manual:'单条录价',paste:'粘贴批量报价'},'manual')}
+    <article><h3>${cloudMode?'报价':'报价样本核验'}</h3><div id="audit"></div></article>
+    `
+  const entryBody=`<details class="minor-entry"><summary>人工补录 / 纠错（一般无需使用）</summary>${segment('entryMode',{manual:'单条录价',paste:'粘贴批量报价'},'manual')}
     <form class="grid" id="manual">${choice('platform','平台',platform)}${number('price_cny','人民币价格 (¥)','','required min=".01" step=".01"')}
       ${field('title','商品标题',kit.name_zh+' 全新未拼')}${field('seller_name','卖家')}
       ${field('item_url','商品链接','','url')}${submit('保存报价')}</form>
     <div hidden id="pastePanel"><form class="grid" id="paste">${area('text','每行一条，例如「自由2.0 全新未拼 185」','','required')}
-      ${choice('default_platform','默认平台',platform)}${check('skip_title_match','跳过标题匹配（已确认同款）')}${submit('导入报价')}</form></div></details>`,drawer)
+      ${choice('default_platform','默认平台',platform)}${check('skip_title_match','跳过标题匹配（已确认同款）')}${submit('导入报价')}</form></div></details>`
+  show(kit.name_zh,detailBody+(cloudMode?'':entryBody),drawer)
   detailHeader()
   await Promise.all([trend(),audit()])
 }
@@ -321,7 +325,7 @@ function draw() {
       label:{position:name==='目标'?'insideStartTop':'end',formatter:name+' '+(yuan?'¥':'')+fixed(yAxis)+(yuan?'':' 算'),color}}
   }
   const css=getComputedStyle(document.documentElement)
-  const refs=[reference('当前汇率',kit.fx_suan,css.getPropertyValue('--green'))]
+  const refs=kit.fx_suan==null?[]:[reference('当前汇率',kit.fx_suan,css.getPropertyValue('--green'))]
   if(kit.target_suan!=null)refs.push(reference('目标',kit.target_suan,css.getPropertyValue('--amber')))
   lines[0].markLine={symbol:'none',silent:true,data:refs}
   const min=Math.min(...values),max=Math.max(...values),pad=Math.max((max-min)*.15,max*.02)
@@ -347,28 +351,44 @@ async function audit() {
 }
 function sampleTitle(row,expanded=false) {
   const chars=Array.from((row.title||'查看原商品').replace(/\s+/gu,' ').trim())
+  if(cloudMode)return link(row.item_url,chars.join(''))
   const preview=chars.length>24?[...chars.slice(0,23),'…']:chars
   const shown=expanded?chars:preview
   const lines=[]
   for(let i=0;i<shown.length;i+=12)lines.push(shown.slice(i,i+12).join(''))
   return link(row.item_url,lines.join('\n'))
 }
+function quoteSource(row) {
+  const name = platform[row.platform]
+  if (cloudMode && row.source_method === 'edge_playwright') return h(name)
+  const methods = {edge_playwright:'浏览器', manual:'手动', extension:'扩展', pdd_ddk:'多多进宝', third_party_api:'API'}
+  return h(name + ' · ' + (methods[row.source_method] || row.source_method))
+}
 function renderAudit() {
   const {available_dates:dates,capture_date,valid,filtered}=samples
   $('#audit').innerHTML=`<div class="row">${select('date',dates.length?Object.fromEntries(dates.map(d=>[d,d])):{'':'暂无日期'},capture_date,'日期')}
-    ${select('source',{all:'全部',...platform},view.source,'样本平台')}${btn('rebuild','重新聚合')}
+    ${select('source',{all:'全部',...platform},view.source,'样本平台')}${cloudMode?'':btn('rebuild','重新聚合')}
     ${segment('tab',{valid:`有效样本 (${valid.length})`,filtered:`已过滤噪音 (${filtered.length})`},view.tab)}</div>`+
-    table(['价格 / 几算','商品 / 卖家','核验结果','来源 / 时间','操作'],samples[view.tab].map(r=>`<tr>
+    table(['价格 / 几算','商品 / 卖家','核验结果','来源 / 时间',...(cloudMode?[]:['操作'])],samples[view.tab].map(r=>`<tr>
       <td><b>${money(r.price_cny)}</b><small>${fixed(r.suan)} 算</small></td>
       <td><div class="sample-title" title="${h(r.title)}">${sampleTitle(r)}</div>
         <small class="sample-seller">${h(r.seller_name)}</small>
-        ${Array.from(r.title||"").length>24?btn('expandSample','展开标题',r.id,'flat expand-title'):''}</td>
+        ${cloudMode||Array.from(r.title||"").length>24?btn('expandSample','展开标题',r.id,'flat expand-title'):''}</td>
       <td>${r.status!=='valid'?`<span class="red">${h(r.filter_reason)}</span>`:r.in_low_cluster?tag('计入低位均价','green'):'有效'}
         ${r.confidence==null?'':`<small title="${h(r.evidence)}">匹配置信度 ${Number(r.confidence)} / 100</small>`}</td>
-      <td title="${h(r.source_method)}">${h(platform[r.platform])} · ${h(({edge_playwright:'浏览器',manual:'手动',extension:'扩展',pdd_ddk:'多多进宝',third_party_api:'API'})[r.source_method]||r.source_method)}
+      <td>${quoteSource(r)}
         <small>${time(r.captured_at)}</small></td>
-      <td>${btn('removeSample','删除',r.id,'flat red')}</td></tr>`))
+      ${cloudMode?'':`<td>${btn('removeSample','删除',r.id,'flat red')}</td>`}</tr>`))
+  if(cloudMode) updateTitleButtons()
 }
+function updateTitleButtons() {
+  const titles = drawer.querySelectorAll('.sample-title:not(.expanded)')
+  for(const title of titles){
+    const button = title.parentElement.querySelector('.expand-title')
+    button.hidden = title.scrollHeight <= title.clientHeight + 1
+  }
+}
+if(cloudMode) window.addEventListener('resize', updateTitleButtons)
 drawer.onchange=e=>{
   if(!e.target.closest('#audit'))return
   view[e.target.name]=e.target.value
@@ -509,13 +529,80 @@ function openPref(id){
   $('[name=prefMenu]').value=id
   $('.pref-footer').hidden=['accounts','data'].includes(id)
   $('.pref-scroll').scrollTop=0
-  if(id==='data'){
-    const status=$('#publication')
-    api('/api/publication').then(s=>{
-      const state={connected:'已连接',disabled:'未启用，请在 .env 中配置云端地址和密钥',retrying:'连接失败，正在重试',connecting:'正在连接'}
-      status.textContent=state[s.state]+(s.last_sync?' · 最近通信 '+new Date(s.last_sync).toLocaleString():'')
-    }).catch(()=>status.textContent='无法获取同步状态')
+  if(id==='data') loadUploadSettings()
+}
+
+function uploadValues(form) {
+  const fields = form.elements
+  return {mode:fields.mode.value,name:fields.deviceName.value.trim(),url:fields.url.value.trim(), token:fields.token.value.trim(),
+          enabled:fields.enabled.checked, interval:fields.interval.valueAsNumber}
+}
+
+function showUploadState(form, state) {
+  const labels={disabled:'自动上传已关闭',connected:'已连接',retrying:'正在重试',connecting:'正在连接',uploading:'正在全量上传'}
+  const last=state.last_sync?new Date(state.last_sync).toLocaleString():'暂无记录'
+  form.querySelector('[role=status]').textContent=[
+    labels[state.state], '最近同步 '+last, state.full?'已上传 '+state.sent+' 款':state.result, state.error
+  ].filter(Boolean).join(' · ')
+  form.querySelector('[data-a=uploadFull]').disabled=state.mode!=='solo'||state.full||!state.configured||!!form.dataset.dirty
+  form.querySelector('[type=submit]').disabled=state.full
+}
+
+async function loadUploadSettings() {
+  const form=$('#uploadSettings')
+  if(!form || form.dataset.loaded)return
+  form.dataset.loaded='1'
+  const fields=form.elements
+  const status=form.querySelector('[role=status]')
+  async function update(){
+    if(!form.isConnected || !modal.open)return
+    try {
+      const state=await api('/api/publication')
+      if(!form.dataset.ready){
+        fields.mode.value=state.mode
+        fields.deviceName.value=state.name
+        fields.url.value=state.url
+        fields.enabled.checked=state.enabled
+        fields.interval.value=state.interval
+        fields.token.placeholder=state.configured?'已保存，留空沿用':'请输入同步密钥'
+        form.dataset.ready='1'
+        form.querySelector('fieldset').disabled=false
+      }
+      showUploadState(form,state)
+    } catch(e){status.textContent=e.message}
+    if(form.isConnected) setTimeout(update,2500)
   }
+  form.oninput=()=>{
+    form.dataset.dirty='1'
+    form.querySelector('[data-a=uploadFull]').disabled=true
+    form.querySelector('output').textContent='修改尚未保存'
+  }
+  await update()
+}
+
+async function uploadAction(action, form){
+  const output=form.querySelector('output')
+  if(!form.reportValidity())return
+  const values=uploadValues(form)
+  try{
+    if(action==='uploadTest'){
+      output.textContent='正在测试连接…'
+      const result=await post('/api/publication/test',values)
+      output.textContent='连接成功 · 云端共 '+result.count+' 款模型'
+    }else if(action==='uploadFull'){
+      const state=await post('/api/publication/full',{})
+      output.textContent=''
+      showUploadState(form,state)
+    }else{
+      const state=await api('/api/publication','PUT',values)
+      form.elements.token.value=''
+      form.elements.token.placeholder=state.configured?'已保存，留空沿用':'请输入同步密钥'
+      delete form.dataset.dirty
+      showUploadState(form,state)
+      await refreshFleet()
+      output.textContent='同步设置已保存'
+    }
+  }catch(e){output.textContent=e.message}
 }
 async function settings(focus) {
   const s=await api('/api/settings')
@@ -599,7 +686,20 @@ async function settings(focus) {
       ${btn('guide','采集插件指南','','flat')}
     </section>
     <section data-pref="data" hidden>
-      <article><h3>云端同步</h3><p id="publication">正在获取连接状态…</p></article>
+      <h4>云端同步</h4>
+      <form id="uploadSettings">
+        <fieldset class="pref-list" disabled>
+          <label class="row"><input type="checkbox" name="enabled">自动上传</label>
+          <label>采集模式${select('mode',{solo:'独立采集',worker:'云端采集',primary:'云端采集（可定时发起）'},'solo','采集模式')}</label>
+          <label>设备名称<input name="deviceName" required maxlength="40" placeholder="例如 工作室电脑"></label>
+          <label>上传网点<input type="url" name="url" placeholder="https://prices.example.com" autocomplete="off"></label>
+          <label>同步密钥<input type="password" name="token" autocomplete="new-password"></label>
+          <label>同步间隔（秒）<input type="number" name="interval" required min="1" max="86400" step="1"></label>
+          <div class="row">${btn('uploadTest','测试连接')}${btn('uploadFull','全量同步')}<button type="submit" class="primary">保存同步设置</button></div>
+        </fieldset>
+        <p>各端使用同一网点和密钥。云端分派任务、汇总报价并更新网站，任一在线采集端均可发起任务。定时发起只需在一台设备上启用。</p>
+        <p role="status">正在获取连接状态…</p><output></output>
+      </form>
       <article><h3>汇率管理</h3>
         <div class="row"><b id="prefRate" class="grow">100 日元 ≈ ${fixed(overview?.fx?.suan_rate)} 元</b>${btn('refresh','刷新汇率','','flat')}</div>
 <form id="fx" class="row">
@@ -625,7 +725,53 @@ async function settings(focus) {
   openPref(focus==='override'?'data':focus==='accounts'?'accounts':'schedule')
   if(focus==='override')$('#fx input').focus()
 }
+let fleetState={}
+function fleetPanel(state) {
+  const peers=state.peers||[]
+  const online=peers.filter(p=>p.online)
+  const run=state.run
+  const activeRun=run&&['running','paused'].includes(run.state)
+  const controls=activeRun
+    ?btn(run.state==='paused'?'fleetResume':'fleetPause',run.state==='paused'?'继续':'暂停',run.id)+btn('fleetCancel','取消任务',run.id,'red'):''
+  const title=run?'云端总进度 · '+(statusNames[run.state]||run.state):'云端调度'
+  const groups=state.groups||[]
+  const rows=peers.map(peer=>{
+    const stats=Object.entries(platform).map(([key,label])=>{
+      const items=groups.filter(g=>g.node===peer.node&&g.platform===key)
+      if(!items.length)return ''
+      const count=s=>items.find(g=>g.state===s)?.n||0
+      const done=count('done')
+      const total=items.reduce((n,g)=>n+g.n,0)
+      const raw=items.reduce((n,g)=>n+g.raw,0)
+      const valid=items.reduce((n,g)=>n+g.valid,0)
+      const phase=items.find(g=>['running','paused','waiting_human'].includes(g.state))
+      return label+' '+done+'/'+total+' · 原始 '+raw+' · 有效 '+valid+' · 过滤 '+(raw-valid)+
+        (phase?' · '+statusNames[phase.state]:'')+(count('failed')?' · 失败 '+count('failed'):'')
+    }).filter(Boolean)
+    return `<div class="row worker"><b>${h(peer.name)} · 采集端</b>
+      <small>${peer.online?'在线':'离线'} · ${h(peer.node.slice(0,6))}</small>
+      <span class="grow">${h(stats.join('　')||'等待分派')}</span></div>`
+  }).join('')
+  return `<article><div class="row"><h3 class="grow">${h(title)}</h3><small>${online.length} 台在线</small>${controls}</div>
+    ${state.error?'<p class="red">'+h(state.error)+'</p>':''}
+    ${run?`<div class="row"><progress max="${state.total}" value="${state.done+state.failed}"></progress>
+    <b>已完成 ${state.done} / ${state.total}</b><small>待分派 ${state.queued} · 失败 ${state.failed} · 云端已汇总 ${state.done}</small></div>`:''}
+    ${rows}</article>`
+}
+async function refreshFleet(){
+  try {
+    fleetState=await api('/api/fleet')
+    const panel=$('#fleet')
+    panel.hidden=!fleetState.enabled||fleetState.mode==='solo'
+    if(!panel.hidden){
+      const html=fleetPanel(fleetState)
+      if(panel.innerHTML!==html)panel.innerHTML=html
+    }
+  }catch(e){$('#fleet').textContent='云端调度状态暂不可用'}
+}
+
 async function sync() {
+  await refreshFleet()
   const accounts=await api('/api/sync/accounts')
   const occupied=Object.fromEntries(lastJobs.filter(j=>active(j)&&j.scope.workers).map(j=>[j.current_platform,statusNames[j.status]]))
   const bothBusy=accounts.xianyu.busy&&accounts.pdd.busy
@@ -634,6 +780,7 @@ async function sync() {
   show('手动更新与独立抓价',`<article><div class="row"><h3 class="grow">闲鱼 / 拼多多独立自动抓价</h3>${btn('pddPool','拼多多账号池 · '+accounts.pdd.enabled_accounts.length+'/'+accounts.pdd.all_accounts.length)}</div>
     <p>勾选两个平台可同时采集。每个账号独立使用 Chrome，遇到验证时仅该账号等待。可在设置中添加账号。两个平台按设置中的随机搜索间隔独立等待，补搜同样限速。拼多多遇忙或连续三次无结果时暂停该账号。服务器限流时整个平台暂停。</p>
     <form id="auto" class="row">
+    ${fleetState.mode!=='solo'&&fleetState.enabled?'<b>由云端分派</b>':''}
     ${select('scope',{
       watchlist:`关注清单 (当前 ${overview?.watchlist_count??0} 款)`,
       missing_today:'今日未抓价（断点续抓）',
@@ -643,8 +790,8 @@ async function sync() {
       PG:`PG 全部 (${overview?.grade_counts?.PG??0} 款)`,
       all:`全部模型 (${overview?.total_kits??0} 款)`,
     },defaultScope,'抓价范围')}
-    ${Object.entries(platform).map(([p,label])=>`<label class="row"><input type="checkbox" name="${p}" ${accounts[p].busy?'disabled':p==='xianyu'||accounts.xianyu.busy?'checked':''}>${label} · ${accounts[p].busy?(occupied[p]||'已有任务'):`${(accounts[p].enabled_accounts||[1]).length} 个启用账号`}</label>`).join('')}
-    ${bothBusy?btn('close','返回总控','', 'primary'):submit('开始自动抓价')}
+    ${Object.entries(platform).map(([p,label])=>`<label class="row"><input type="checkbox" name="${p}" ${accounts[p].busy&&(!fleetState.enabled||fleetState.mode==='solo')?'disabled':p==='xianyu'||accounts.xianyu.busy?'checked':''}>${label} · ${accounts[p].busy?(occupied[p]||'已有任务'):`${(accounts[p].enabled_accounts||[1]).length} 个启用账号`}</label>`).join('')}
+    ${bothBusy&&(!fleetState.enabled||fleetState.mode==='solo')?btn('close','返回总控','', 'primary'):submit('开始自动抓价')}
     ${!accounts.xianyu.busy?btn('login','登录闲鱼','xianyu'):''}${!accounts.pdd.busy?btn('login','登录拼多多','pdd'):''}</form></article>
     <article class="row">${btn('trigger','刷新实时汇率','fx_only')}${btn('trigger','执行每日定时流程','daily_all')}</article>
     ${quoteTransfer()}
@@ -656,7 +803,7 @@ const jobNames={auto:'自动抓价',edge_login:'账号登录绑定',fx_only:'刷
 const active=j=>['pending','running','waiting_human','paused'].includes(j.status)
 const waiting=j=>j.status==='waiting_human'
 const jobActions=j=>{
-  if(!active(j))return j.scope.plan&&!j.scope.continued&&(j.message==='服务重启'||j.status==='failed')?btn('resume','从断点续采',j.id,'primary'):''
+  if(!active(j))return !j.scope.fleet&&j.scope.plan&&!j.scope.continued&&(j.message==='服务重启'||j.status==='failed')?btn('resume','从断点续采',j.id,'primary'):''
   let controls=''
   if(j.status==='paused'){
     const left=Math.ceil((j.scope.until||0)-Date.now()/1000)
@@ -689,7 +836,7 @@ const workerRows=j=>(j.scope.workers||[]).map(w=>{
   const left=Math.ceil((w.until||0)-Date.now()/1000)
   const state={spacing:j.status==='paused'?'已暂停':'下次搜索 · '+Math.max(0,left)+' 秒',cooling:(w.prompt||'冷却中')+(left>0?' · 剩余 '+Math.ceil(left/60)+' 分钟':' · 可继续'),starting:j.status==='paused'?'未启动':'启动中',running:'正在采集',verify:'等待验证',done:'完成',idle:'等待分派',rotated:'已切换账号',failed:'异常'}[w.state]
   const label=j.scope.source==='edge_playwright'?'账号 '+w.account:'API'
-  return `<div class="row worker"><b>${label}${j.current_platform==='pdd'?' '+h(pddName(w.account)):''}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes} · 有效报价 ${w.valid??"—"} · 过滤数量 ${w.filtered??"—"}</small>
+  return `<div class="row worker"><b>${label}${j.current_platform==='pdd'?' '+h(pddName(w.account)):''}</b><small>已搜索 ${w.done} · 原始报价 ${w.quotes}${j.scope.fleet?' · 云端核算':' · 有效报价 '+w.valid+' · 过滤数量 '+w.filtered}</small>
     <span class="grow">${h(w.state==='failed'||w.state==='rotated'?w.error:j.status==='paused'&&w.state==='idle'?'已暂停':state)} ${h(w.name)}${w.kit&&w.keyword?' · 第 '+Number(w.level)+' 轮 · '+h(w.keyword):''}</span>
     ${w.state==='cooling'&&left<=0&&active(j)&&j.status!=='paused'?btn('verified','继续账号 '+w.account,j.id+':'+w.account,'primary'):''}
     ${w.state==='verify'&&active(j)?btn('verified','账号 '+w.account+' 已完成验证',j.id+':'+w.account,'primary'):''}</div>`
@@ -711,7 +858,7 @@ async function poll() {
       sum(j=>j.processed_items)+' / '+sum(j=>j.total_items),sum(j=>j.scope.quotes),
       sum(j=>j.scope.valid),sum(j=>j.scope.filtered)
     ]:latest?[progress(latest),latest.scope.quotes,latest.scope.valid,latest.scope.filtered]:null
-    const totals=summary?`<div class="row totals"><b>${collecting.length?'采集总控':'最近一次 · '+jobLabel(latest)}</b>
+    const totals=summary&&!(fleetState.enabled&&fleetState.mode!=='solo')?`<div class="row totals"><b>${collecting.length?'采集总控':'最近一次 · '+jobLabel(latest)}</b>
       <strong>${collecting.length?forecast(collecting):forecast([latest])+' · '+time(latest.finished_at)}</strong>
       <div class="sync-stats">${['已搜索','原始报价','有效报价','过滤数量'].map((label,i)=>
         `<div><small>${label}</small><strong>${summary[i]}</strong></div>`).join('')}</div></div>`:''
@@ -737,6 +884,12 @@ async function poll() {
 const auto=(scope,platforms=['xianyu'],message)=>trigger({mode:'auto',platforms,...scope},message)
 async function trigger(data,message='同步任务已创建',loginPlatform='xianyu',account='1') {
   const job=data?await post('/api/sync/trigger',data):await post('/api/sync/open-login?platform='+encodeURIComponent(loginPlatform)+'&account='+encodeURIComponent(account))
+  if(job.fleet){
+    drawer.close()
+    modal.close()
+    await refreshFleet()
+    return toast('云端已创建任务')
+  }
   lastJobs.unshift(job)
   drawer.close()
   modal.close()
@@ -770,8 +923,32 @@ function intervalValues(form){
   }
   return values
 }
+function cloudAuth(register=false) {
+  show(register?'注册账户':'登录账户',`<form class="grid" id="cloudAuth" data-register="${register}">
+    ${field('name','用户名','','text','required minlength="3" maxlength="32" autocomplete="username"')}
+    ${field('password','密码','','password',`required minlength="10" maxlength="128" autocomplete="${register?'new-password':'current-password'}"`)}
+    <div class="row full">${submit(register?'注册':'登录')}${btn('cloudAuthSwitch',register?'已有账户，去登录':'创建新账户',String(!register),'flat')}</div>
+  </form>`)
+}
 async function action(a,v,b) {
   switch(a) {
+    case 'fleetPause':case 'fleetResume':case 'fleetCancel':{
+      const action=a.slice(5).toLowerCase()
+      if(action==='cancel'&&!confirm('取消云端任务并停止所有设备上的对应采集？'))return
+      const state=await post('/api/fleet/'+action,{id:Number(v)})
+      $('#fleet').innerHTML=fleetPanel({...fleetState,...state})
+      return
+    }
+    case 'cloudAccount':
+      if(!overview?.account)return cloudAuth()
+      return show('我的账户',`<p>${h(overview.account)}</p><div class="row">${btn('cloudLogout','退出登录','','primary')}</div>`)
+    case 'cloudAuthSwitch':return cloudAuth(v==='true')
+    case 'cloudLogout':
+      await post('/api/logout',{})
+      query.watchlist_only=false
+      modal.close()
+      return reloadData()
+    case 'cloudRefresh':await reloadData();return toast('行情已刷新')
     case 'layout':layout=v;localStorage.kitLayout=v;return render()
     case 'filters':{const f=$('#filters');f.hidden=!f.hidden;b.setAttribute('aria-expanded',String(!f.hidden));return}
     case 'close':return b.closest('dialog').close()
@@ -783,7 +960,7 @@ async function action(a,v,b) {
       return toast(light?'已切换浅色主题':'已切换深色主题')
     }
     case 'grade':case 'metric':case 'platform':query[a]=v;return list()
-    case 'toggle':query[v]=!query[v];return list()
+    case 'toggle':if(cloudMode&&v==='watchlist_only'&&!overview?.account)return cloudAuth();query[v]=!query[v];return list()
     case 'preset':{
       if(v==='all')Object.assign(query,{buy_only:false,watchlist_only:false,priced_only:false})
       else if(v==='priced'){
@@ -793,6 +970,7 @@ async function action(a,v,b) {
         const on=!(query.buy_only&&!query.watchlist_only&&!query.priced_only)
         Object.assign(query,{buy_only:on,watchlist_only:false,priced_only:false})
       }else if(v==='watched'){
+        if(cloudMode&&!overview?.account)return cloudAuth()
         const on=!query.watchlist_only
         Object.assign(query,{buy_only:false,watchlist_only:on,priced_only:false})
       }
@@ -801,6 +979,13 @@ async function action(a,v,b) {
     case 'page':page=Number(v);render();return $('#board').scrollIntoView()
     case 'star':{
       const old=drawer.open?kit:kits.find(k=>k.id===+v)
+      if(cloudMode){
+        if(!overview?.account)return cloudAuth()
+        const saved=await api('/api/watch','PUT',{slug:old.slug,enabled:!old.is_watchlist})
+        if(drawer.open&&kit.id===old.id){kit.is_watchlist=saved.enabled;detailHeader()}
+        await refresh()
+        return toast(saved.enabled?'已加入关注清单':'已取消关注')
+      }
       const saved=await api(`/api/kits/${v}`,'PATCH',{is_watchlist:!old.is_watchlist})
       if(drawer.open&&kit.id===saved.id){kit.is_watchlist=saved.is_watchlist;detailHeader()}
       await refresh()
@@ -953,6 +1138,13 @@ async function action(a,v,b) {
 }
 const words=str=>str.split(/[,，\n]/).map(t=>t.trim()).filter(Boolean)
 async function save(form,button) {
+  if(form.id==='uploadSettings')return uploadAction('save',form)
+  if(form.id==='cloudAuth'){
+    await post(form.dataset.register==='true'?'/api/register':'/api/login',Object.fromEntries(new FormData(form)))
+    modal.close()
+    await reloadData()
+    return toast('已登录')
+  }
   const raw=new FormData(form),data=Object.fromEntries(raw)
   for(const el of form.elements) {
     if(el.type==='checkbox')data[el.name]=el.checked
@@ -1040,6 +1232,15 @@ async function run(button,fn) {
 }
 document.addEventListener('click',e=>{
   const b=e.target.closest('button[data-a]')
+  if(b && b.form?.id==='uploadSettings'){
+    if(b.disabled)return
+    const form=b.form
+    const controls=form.querySelector('fieldset')
+    const pending=uploadAction(b.dataset.a,form)
+    controls.disabled=true
+    pending.finally(()=>controls.disabled=false)
+    return
+  }
   if(b)run(b,()=>action(b.dataset.a,b.dataset.v,b))
 })
 document.addEventListener('submit',e=>{
@@ -1056,11 +1257,22 @@ document.addEventListener('change',async e=>{
 })
 async function start() {
   covers=await api('/static/covers/index.json').catch(()=>({}))
+  if(cloudMode){
+    const info=await api('/api/overview')
+    query.metric=info.default_metric
+    await refresh()
+    setInterval(()=>{if(!document.hidden&&!modal.open&&!drawer.open)refresh().catch(fail)},15000)
+    window.addEventListener('focus',()=>{if(!modal.open)reloadData().catch(fail)})
+    return
+  }
+  refreshFleet()
+  setInterval(()=>{if(!document.hidden)refreshFleet()},3000)
   const settings=await api('/api/settings')
   query.metric=settings.default_metric
   await Promise.all([refresh(),poll()])
   if(settings.auto_sync_on_open) {
     post('/api/sync/auto-on-open').then(res=>{
+      if(res.fleet)return refreshFleet()
       if(res.triggered&&res.job){
         lastJobs.unshift(res.job)
         toast(`已自动启动今日闲鱼补抓（${res.count} 款未更新关注模型）`)

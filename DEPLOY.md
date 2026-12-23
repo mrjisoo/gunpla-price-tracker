@@ -1,6 +1,6 @@
 # 云端行情与本地采集
 
-两台机器均使用 dev 分支，在项目根目录创建 .env。进程环境变量优先，修改后重启对应服务。未配置时沿用本地采集端，关闭外发。每个云端库使用一个采集端。
+两台机器均使用 dev 分支，在项目根目录创建 .env。进程环境变量优先，修改后重启对应服务。未配置时沿用本地采集端，关闭外发。一个云端库可以连接多个采集端。
 
 ## 共享密钥
 
@@ -18,7 +18,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 git clone --branch dev https://github.com/mrjisoo/gunpla-price-tracker.git
 cd gunpla-price-tracker
 python3 -m venv .venv
-.venv/bin/python -m pip install fastapi 'uvicorn[standard]' 'pydantic>=2' python-dotenv
+.venv/bin/python -m pip install fastapi 'uvicorn[standard]' 'pydantic>=2' python-dotenv httpx
 cp .env.example .env
 chmod 600 .env
 ```
@@ -55,6 +55,9 @@ prices.example.com {
 
 ```dotenv
 GUNPLA_ROLE=collector
+GUNPLA_NODE_MODE=worker
+GUNPLA_SYNC_ENABLED=1
+GUNPLA_NODE_NAME=采集端
 GUNPLA_CLOUD_URL=https://prices.example.com
 GUNPLA_SYNC_TOKEN=
 GUNPLA_SYNC_SECONDS=5
@@ -67,9 +70,11 @@ GUNPLA_SYNC_SECONDS=5
 
 本地只启动一个进程，避免重复调度。进入设置的「汇率与数据」查看同步状态。连接失败时检查域名、证书、密钥和代理配置。本机联调可将云端启动在另一端口，地址使用 http://127.0.0.1:8788。
 
-## 数据范围与验收
+## 云端汇总
 
-- 采集端主动连接云端。启动时对比云端摘要，每 5 秒检查已提交的通贩行情，每批最多 20 款。断网时保留本地数据并退避重试，重启后仍会补发差异。每分钟重新核对云端摘要。
-- 每款以 slug 为标识，更新基础资料及近 30 天的综合、闲鱼和拼多多汇总价。重复推送会覆盖该模型的快照，不改变关注关系。含演示数据的模型日期整天跳过。删除本地模型不会自动删除云端模型。
-- 云端不接收浏览器登录状态、代理、卖家、商品原文及本地关注。游客可浏览行情，注册后可关注和取消关注。用户关注仅用于个人筛选，不会触发本地抓价。请在本地选择要定时采集的模型。
-- 用户端前台每 15 秒检查更新。可在本地录入一笔有效样本，核对网站对应模型的价格明细，再用另一个账户检查关注列表。
+每台设备单独安装并设置设备名。只复制配置文件，避免复制本地数据库中的设备标识或浏览器登录资料。
+
+- worker 模式下，任一采集端都能提交任务请求。服务器按在线设备分派并管理进度。设备离线超过 45 秒后，未完成的任务可由其他设备接手。
+- primary 同样只采集并上报。需要本机定时发起采集时可选此模式。服务器汇总无需任何指定设备在线。
+- 设备临时缓存待上报的商品标题、卖家、价格、成色与商品链接。服务器负责匹配、去重、计算平台价与综合价、更新网站。浏览器登录资料留在本机。
+- solo 保留独立使用及旧版快照上传。云端已汇总的模型禁止整份快照覆盖。
