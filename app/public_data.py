@@ -39,6 +39,7 @@ class PublicSample(BaseModel):
     price_cny: float
     seller_name: str = ""
     item_url: str = ""
+    condition_tag: str = ""
     status: str
     filter_reason: str = ""
     in_low_cluster: bool = False

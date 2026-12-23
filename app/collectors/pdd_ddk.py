@@ -37,14 +37,13 @@ async def fetch_kit_listings(
             raise RuntimeError("多多进宝: " + message.replace(settings["pdd_client_secret"], "***"))
         rows = []
         for item in payload["goods_search_response"]["goods_list"]:
-            goods_id = item.get("goods_id")
             price = item.get("min_group_price")
             rows.append(dict(
                 title=item.get("goods_name") or "",
                 price_cny=(int(price) - int(item.get("coupon_discount") or 0)) / 100
                 if price is not None else None,
                 seller_name=item.get("mall_name") or "",
-                item_url=f"https://mobile.yangkeduo.com/goods.html?goods_id={goods_id}" if goods_id else "",
+                item_url="",
             ))
         return rows
     except httpx.HTTPError as exc:

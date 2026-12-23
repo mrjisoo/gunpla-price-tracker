@@ -17,6 +17,72 @@ NETWORK = re.compile(r"网络(?:连接)?(?:异常|错误|繁忙)|无法连接网
 INPUT = 'input[type=search]:visible,input[placeholder]:not([type=password]):not([type=tel]):visible,input[type=text]:visible'
 ENTRY = 'a[href*="search"]:visible,[role=search]:visible,[class*="search" i]:visible,[data-testid*="search" i]:visible'
 
+FIBER_CARDS = r"""() => {
+    const rows = [], seen = new Set();
+    const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+    const clean = s => (s || '').normalize('NFKC').replace(/[\ue000-\uf8ff]/g, '').replace(/\s+/g, ' ').trim();
+    const cutoff = [...document.querySelectorAll('div,span,h2,h3,p')].find(el =>
+        !el.childElementCount && /^(猜你喜欢|为你推荐|相似宝贝|相关推荐)$/.test(clean(el.textContent)) && visible(el));
+    const findGoods = (card) => {
+        let cur = card;
+        for (let up = 0; cur && up < 6 && cur !== document.body; up++, cur = cur.parentElement) {
+            const keys = Object.keys(cur).filter(k =>
+                k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance') || k.startsWith('__reactProps'));
+            for (const fk of keys) {
+                let f = cur[fk];
+                for (let step = 0; f && step < 15; step++, f = f.return) {
+                    const candidates = [f.memoizedProps, f.pendingProps, f.props, f];
+                    for (const props of candidates) {
+                        if (!props || typeof props !== 'object') continue;
+                        const gd = props.goodsData;
+                        if (gd && typeof gd === 'object' && (gd.goodsName || gd.goods_name)) {
+                            return gd;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    };
+    const parsePrice = (gd) => {
+        for (const v of [gd.price, gd.minGroupPrice, gd.min_group_price]) {
+            if (Number.isInteger(v) && v > 0) return v / 100;
+            if (typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0) return Number(v) / 100;
+        }
+        const info = String(gd.priceInfo || '').replace(/[¥,\s]/g, '');
+        const m = info.match(/^(\d+(?:\.\d{1,2})?)/);
+        if (m) {
+            const num = Number(m[1]);
+            if (num > 0) return num;
+        }
+        return null;
+    };
+    const visited = new Set();
+    for (const img of document.images) {
+        if (!visible(img) || img.width < 65 || img.height < 65) continue;
+        let card = img.parentElement;
+        for (let n = 0; card && n < 7 && card !== document.body; n++, card = card.parentElement) {
+            if ([...card.querySelectorAll('img')].filter(i => i.width >= 65 && i.height >= 65).length > 1) break;
+            if (!visible(card) || (cutoff && cutoff.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+            if (visited.has(card)) break;
+            const txt = (card.innerText || '').normalize('NFKC');
+            if (!txt.includes('¥')) continue;
+            visited.add(card);
+            const gd = findGoods(card);
+            if (!gd) continue;
+            const title = clean(gd.goodsName || gd.goods_name || '');
+            const money = parsePrice(gd);
+            if (!title || title.length < 3 || !(money > 0)) continue;
+            const gid = String(gd.goodsID || gd.goods_id || (title + '@' + money));
+            if (seen.has(gid)) break;
+            seen.add(gid);
+            rows.push({title, price_cny: money, item_url: ''});
+            break;
+        }
+    }
+    return rows;
+}"""
+
 class SearchError(RuntimeError):
     pass
 
@@ -41,8 +107,7 @@ def parse_goods(payload):
         title = goods.get("goods_name") or goods.get("goodsName")
         fen = goods.get("min_group_price") or goods.get("minGroupPrice") or goods.get("group_price")
         if gid.isdecimal() and isinstance(title,str) and title.strip() and str(fen).isdigit() and int(fen)>0:
-            rows[gid] = dict(title=title.strip(),price_cny=int(fen)/100,
-                             item_url="https://mobile.yangkeduo.com/goods.html?goods_id="+gid)
+            rows[gid] = dict(title=title.strip(),price_cny=int(fen)/100,item_url="")
     return list(rows.values())
 
 
@@ -197,9 +262,12 @@ async def collect(page,url,waiting,resume,cancel,closed):
             if EMPTY_RESULT.search(body) or re.search("没有搜索到相关商品|未找到相关商品",body):
                 return []
             if i>=2 and ("search_result" in urlsplit(page.url).path or re.search(r"综合.{0,30}销量",body,re.S)):
-                rows=await page.evaluate(CARDS)
+                rows=await page.evaluate(FIBER_CARDS)
                 if rows:
                     return rows
+                rows=await page.evaluate(CARDS)
+                if rows:
+                    return [{**r,"item_url":""} for r in rows]
         raise SearchError("未识别商品列表或空结果提示")
     except (SearchError,Error) as exc:
         reason=str(exc) if isinstance(exc,SearchError) else ("页面操作超时" if isinstance(exc,BrowserTimeout) else "浏览器操作异常")

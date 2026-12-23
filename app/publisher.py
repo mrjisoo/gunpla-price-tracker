@@ -24,14 +24,14 @@ log = logging.getLogger("uvicorn.error")
 
 
 def public_item_url(value: str, platform: str) -> str:
-    """Only publish canonical product links, stripping tracking and login parameters."""
+    """Only publish canonical Xianyu product links; PDD links are intentionally omitted."""
+    if platform != "xianyu":
+        return ""
     try:
         url = urlsplit(value)
         params = parse_qs(url.query)
-        if platform == "xianyu" and url.hostname in ("www.goofish.com", "goofish.com") and url.path == "/item":
+        if url.hostname in ("www.goofish.com", "goofish.com") and url.path == "/item":
             host, path, key = "www.goofish.com", "/item", "id"
-        elif platform == "pdd" and url.hostname in ("mobile.yangkeduo.com", "www.yangkeduo.com") and url.path in ("/goods.html", "/goods"):
-            host, path, key = "mobile.yangkeduo.com", "/goods.html", "goods_id"
         else:
             return ""
         item_id = params.get(key, [""])[0]
@@ -111,7 +111,7 @@ def catalog():
                 mainstream=row["mainstream_price_cny"], low_cluster=row["low_cluster_avg_cny"],
                 fx_suan=row["fx_suan"], count=row["valid_count"], signal=row["buy_signal"]))
         for row in db.execute("""SELECT id,kit_id,platform,capture_date,captured_at,source_method,title,
-            price_cny,seller_name,item_url,status,filter_reason,in_low_cluster
+            price_cny,seller_name,item_url,condition_tag,status,filter_reason,in_low_cluster
             FROM raw_listings ORDER BY kit_id,capture_date DESC,price_cny,platform,id"""):
             key, day = row["kit_id"], row["capture_date"]
             if key not in models or (key, day) in demo or row["platform"] not in ("xianyu","pdd"):

@@ -181,3 +181,96 @@ def test_collector_sample_deletion_syncs_to_cloud_even_when_cloud_owned(cloud, d
         "title": rows[1]["title"], "price_cny": p2, "seller_name": "s2",
         "item_url": "https://www.goofish.com/item?id=102",
     }]).json() == {"deleted": 0}
+
+
+def test_empty_snapshot_keeps_previous_price_and_legacy_condition_tag(cloud, kit):
+    from datetime import date, timedelta
+    import json
+    from app.db import transaction
+    from app.publisher import public_item_url
+    from app import cloud_pricing, fleet
+    from app.public_data import ModelPrice, PublicSample, Quote
+
+    assert public_item_url("https://mobile.yangkeduo.com/goods.html?goods_id=12345", "pdd") == ""
+    assert public_item_url("https://www.goofish.com/item?id=12345&x=1", "xianyu") == "https://www.goofish.com/item?id=12345"
+
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+    auth = {"Authorization": "Bearer " + "x" * 48}
+    slug = "mg-freedom-2-0"
+    model = ModelPrice(
+        slug=slug,
+        grade="MG",
+        edition_type="regular",
+        code="MG-FREEDOM-2",
+        name_zh="MG 自由高达 2.0",
+        name_en="MG Freedom Gundam Ver. 2.0",
+        series="SEED",
+        msrp_jpy=4500,
+        metric="mainstream",
+        quotes=[
+            Quote(platform="all", day=yesterday, updated_at=f"{yesterday}T12:00:00+08:00",
+                  price=200.0, minimum=200.0, mainstream=200.0, low_cluster=200.0,
+                  fx_suan=4.5, count=1, signal="WATCH"),
+            Quote(platform="pdd", day=yesterday, updated_at=f"{yesterday}T12:00:00+08:00",
+                  price=200.0, minimum=200.0, mainstream=200.0, low_cluster=200.0,
+                  fx_suan=4.5, count=1, signal="WATCH"),
+            Quote(platform="xianyu", day=today, updated_at=f"{today}T09:00:00+08:00",
+                  price=195.0, minimum=195.0, mainstream=195.0, low_cluster=195.0,
+                  fx_suan=4.5, count=1, signal="WATCH"),
+        ],
+        xianyu_keyword="MG 自由2.0",
+        pdd_keyword="MG 自由2.0",
+        samples=[
+            PublicSample(
+                id=1, platform="pdd", capture_date=yesterday,
+                captured_at=f"{yesterday}T12:00:00+08:00", source_method="edge_playwright",
+                title="万代 MG 自由高达 2.0", price_cny=200.0,
+                item_url="https://mobile.yangkeduo.com/goods.html?goods_id=999",
+                status="valid", filter_reason="有效报价",
+            ),
+            # Legacy valid xianyu sample whose condition_tag was stripped before upload.
+            PublicSample(
+                id=2, platform="xianyu", capture_date=today,
+                captured_at=f"{today}T09:00:00+08:00", source_method="edge_playwright",
+                title="万代 MG 自由高达 2.0", price_cny=195.0,
+                item_url="https://www.goofish.com/item?id=888",
+                status="valid", filter_reason="有效报价",
+            ),
+        ],
+    )
+    assert cloud.put("/api/publication", headers=auth, json=[model.model_dump(mode="json")]).status_code == 200
+    before = cloud.get("/api/kits?q=mg-freedom-2-0").json()[0]
+    assert before["pdd_links"] == []
+    assert before["pdd"]["mainstream_price_cny"] == 200.0
+
+    # Merge today's PDD rows that are all filtered (0 valid).
+    import os
+    from pathlib import Path
+    cloud_db = Path(os.environ["GUNPLA_CLOUD_DB"])
+    with transaction(cloud_db) as cdb:
+        res = fleet.Result(
+            slug=slug, day=today,
+            rows=[{"title": "无关商品", "price_cny": 100.0, "item_url": ""}],
+        )
+        valid = cloud_pricing.merge(cdb, "pdd", res)
+        assert valid == 0
+
+    after = cloud.get("/api/kits?q=mg-freedom-2-0").json()[0]
+    # PDD keeps yesterday's valid price instead of being masked by today's empty snapshot.
+    assert after["pdd"]["mainstream_price_cny"] == 200.0
+    assert after["pdd"]["snapshot_date"] == yesterday.isoformat()
+    # Xianyu keeps today's valid price because legacy valid sample retains condition_tag.
+    assert after["xianyu"]["mainstream_price_cny"] == 195.0
+    assert after["xianyu"]["snapshot_date"] == today.isoformat()
+    assert after["price_cny"] == 195.0
+    assert after["pdd_links"] == []
+    assert cloud.get("/api/overview").json()["priced_kits"] == 1
+
+    market_item = next(m for m in cloud.get("/api/market").json()["models"] if m["slug"] == slug)
+    assert market_item["latest"]["pdd"]["price"] == 200.0
+    assert market_item["latest"]["xianyu"]["price"] == 195.0
+
+    # Day is still recorded in quotes so missing_today treats today as attempted.
+    history = cloud.get(f"/api/history?slug={slug}").json()
+    assert any(q["platform"] == "pdd" and q["day"] == today.isoformat() and q["count"] == 0 for q in history)

@@ -45,6 +45,8 @@ def _sources(model, platform):
 
 
 def _top_links(model, platform, day):
+    if platform == "pdd":
+        return []
     rows = [s for s in model.get("samples", []) if s["platform"] == platform and s["status"] == "valid"
             and s["capture_date"] == day and s["item_url"]]
     rows.sort(key=lambda s: (not s["in_low_cluster"], s["price_cny"], s["id"]))
@@ -56,7 +58,8 @@ def project(model, kit_id, stars, platform="all", metric=None):
     latest = {}
     history = {}
     for quote in model["quotes"]:
-        latest.setdefault(quote["platform"], quote)
+        if quote.get("price") is not None and quote.get("count", 0) > 0:
+            latest.setdefault(quote["platform"], quote)
         if quote["platform"] == platform:
             history[quote["day"]] = _snapshot(quote, model)
     snapshots = {p: _snapshot(latest.get(p), model) for p in PLATFORMS}

@@ -26,7 +26,44 @@ async def check():
             return await edge.collect(page,build_pdd_url("MG 龟霸",42),print,asyncio.Event(),asyncio.Event())
         busy=False
         blocked_status=0
-        assert (await run())[0]['price_cny']==189.9
+        res = await run()
+        assert res[0]['price_cny']==189.9 and res[0]['item_url']==''
+
+        # Verify React Fiber extraction returns full goodsName and price without item_url
+        fiber_rows = await page.evaluate("""() => {
+            document.body.innerHTML = '';
+            const card = document.createElement('div');
+            const img = document.createElement('img');
+            img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+            img.width = 120;
+            img.height = 120;
+            const title = document.createElement('div');
+            title.textContent = '万代 MG 1/100 MSN-02';
+            const price = document.createElement('span');
+            price.textContent = '¥149';
+            card.appendChild(img);
+            card.appendChild(title);
+            card.appendChild(price);
+            document.body.appendChild(card);
+            card.__reactFiber$test = {
+                memoizedProps: {
+                    goodsData: {
+                        goodsID: 1025022304113,
+                        goodsName: '万代 MG 1/100 MSN-02 吉翁号 自护号 高达拼装模型',
+                        price: 14900,
+                        priceInfo: '149',
+                        linkURL: 'goods.html?goods_id=1025022304113'
+                    }
+                },
+                return: null
+            };
+            return (""" + pdd.FIBER_CARDS + """)();
+        }""")
+        assert len(fiber_rows) == 1
+        assert fiber_rows[0]['title'] == '万代 MG 1/100 MSN-02 吉翁号 自护号 高达拼装模型'
+        assert fiber_rows[0]['price_cny'] == 149.0
+        assert fiber_rows[0]['item_url'] == ''
+
         blocked_status=429
         with tempfile.TemporaryDirectory() as d, patch.object(pdd,"DIAGNOSTICS",Path(d)):
             try:

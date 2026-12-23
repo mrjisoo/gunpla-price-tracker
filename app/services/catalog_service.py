@@ -376,7 +376,7 @@ def list_kits(
             """
             WITH recent AS (
                 SELECT *, row_number() OVER (PARTITION BY kit_id,platform ORDER BY snapshot_date DESC) AS rn
-                FROM daily_price_snapshots WHERE kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited')) AND (? IS NULL OR kit_id=?) AND snapshot_date<=?
+                FROM daily_price_snapshots WHERE kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited')) AND (? IS NULL OR kit_id=?) AND snapshot_date<=? AND valid_count > 0
             ) SELECT * FROM recent WHERE rn=1 OR (platform=? AND snapshot_date>=?)
         """,
             (kit_id, kit_id, week[-1], platform, week[0]),
@@ -392,7 +392,7 @@ def list_kits(
             WITH latest_day AS (
                 SELECT kit_id, platform, max(snapshot_date) AS snap_day
                 FROM daily_price_snapshots
-                WHERE kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited')) AND (? IS NULL OR kit_id=?) AND platform IN ('xianyu','pdd') AND valid_count > 0
+                WHERE kit_id IN (SELECT id FROM kits WHERE edition_type IN ('regular','pb_limited')) AND (? IS NULL OR kit_id=?) AND platform = 'xianyu' AND valid_count > 0
                 GROUP BY kit_id, platform
             )
             SELECT r.kit_id, r.platform, r.price_cny, r.title, r.item_url, r.in_low_cluster

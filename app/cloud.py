@@ -205,7 +205,8 @@ def create_cloud():
                 item.pop("samples", None)
                 latest = {}
                 for q in item.pop("quotes"):
-                    latest.setdefault(q["platform"], q)
+                    if q.get("price") is not None and q.get("count", 0) > 0:
+                        latest.setdefault(q["platform"], q)
                 models.append(dict(item, latest=latest))
             return {"name": user["name"] if user else None, "stars": stars, "models": models}
 

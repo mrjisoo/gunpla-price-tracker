@@ -43,6 +43,14 @@ def setup(db):
         db.execute("UPDATE version SET changed=changed+1 WHERE id=1")
 
 
+def _legacy_condition_tag(sample: PublicSample) -> str:
+    if sample.condition_tag:
+        return sample.condition_tag
+    if sample.platform == "xianyu" and sample.status == "valid":
+        return "全新"
+    return ""
+
+
 def merge(db, platform, result):
     day = result.day.isoformat()
     row = db.execute("SELECT * FROM kits WHERE slug=? AND edition_type IN ('regular','pb_limited')", (result.slug,)).fetchone()
@@ -68,13 +76,13 @@ def merge(db, platform, result):
                            xianyu_keyword=search_term(kit,"xianyu"), pdd_keyword=search_term(kit,"pdd"),
                            **{k:kit[k] for k in ("slug","grade","edition_type","code","name_zh","name_en","series","msrp_jpy")})
 
-    # Import the affected day once, retaining dates, sources and links from legacy snapshots.
+    # Import the affected day once, retaining dates, sources, condition tags and links from legacy snapshots.
     if not db.execute("SELECT 1 FROM raw_listings WHERE kit_id=? AND capture_date=?", (key,day)).fetchone():
         db.executemany("""INSERT INTO raw_listings(kit_id,platform,capture_date,captured_at,source_method,
             title,price_cny,seller_name,item_url,condition_tag,status,batch_id)
-            VALUES(?,?,?,?,?,?,?,?,?,'','valid','legacy')""",
+            VALUES(?,?,?,?,?,?,?,?,?,?,'valid','legacy')""",
             [(key,s.platform,day,s.captured_at.isoformat(),s.source_method,s.title,s.price_cny,
-              s.seller_name,s.item_url) for s in model.samples if s.capture_date == result.day])
+              s.seller_name,s.item_url,_legacy_condition_tag(s)) for s in model.samples if s.capture_date == result.day])
     for item in result.rows:
         item.item_url = public_item_url(item.item_url or "", platform)
     batch = append_rows(db,key,platform,result.rows,"edge_playwright",day)
@@ -230,9 +238,9 @@ def delete_sample(db, item: SampleDeletion) -> int:
         db.executemany(
             """INSERT INTO raw_listings(kit_id,platform,capture_date,captured_at,source_method,
                title,price_cny,seller_name,item_url,condition_tag,status,batch_id)
-               VALUES(?,?,?,?,?,?,?,?,?,'','valid','legacy')""",
+               VALUES(?,?,?,?,?,?,?,?,?,?,'valid','legacy')""",
             [(key, s.platform, day, s.captured_at.isoformat(), s.source_method, s.title, s.price_cny,
-              s.seller_name, s.item_url) for s in model.samples if s.capture_date == item.capture_date],
+              s.seller_name, s.item_url, _legacy_condition_tag(s)) for s in model.samples if s.capture_date == item.capture_date],
         )
 
     raw_ids = _find_matching_raw_ids(db, key, item, day, canonical_url)
