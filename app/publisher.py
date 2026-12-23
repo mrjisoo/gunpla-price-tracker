@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, parse_qs, urlencode
 import httpx
 
 from .db import now, transaction, unpack_kit
-from .public_data import ModelPrice, Quote, PublicSample, sync_token
+from .public_data import ModelPrice, Quote, PublicSample, SampleDeletion, sync_token
 from .services.catalog_service import search_term
 from .services.fx_service import rate_for
 from .services.pricing_engine import confidence
@@ -40,6 +40,40 @@ def public_item_url(value: str, platform: str) -> str:
     except ValueError:
         pass
     return ""
+
+
+def ensure_deletion_table(db) -> None:
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS sample_deletions(
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           slug TEXT NOT NULL,
+           platform TEXT NOT NULL,
+           capture_date TEXT NOT NULL,
+           title TEXT NOT NULL DEFAULT '',
+           price_cny REAL NOT NULL,
+           seller_name TEXT NOT NULL DEFAULT '',
+           item_url TEXT NOT NULL DEFAULT '',
+           created_at TEXT NOT NULL)"""
+    )
+
+
+def record_sample_deletion(
+    db,
+    slug: str,
+    platform: str,
+    capture_date: str,
+    title: str,
+    price_cny: float,
+    seller_name: str = "",
+    item_url: str = "",
+) -> None:
+    ensure_deletion_table(db)
+    clean_url = public_item_url(item_url or "", platform)
+    db.execute(
+        """INSERT INTO sample_deletions(slug, platform, capture_date, title, price_cny, seller_name, item_url, created_at)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (slug, platform, capture_date, title or "", float(price_cny), seller_name or "", clean_url, now()),
+    )
 
 
 @lru_cache(maxsize=100_000)
@@ -225,7 +259,47 @@ class Publisher:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
 
+    async def flush_deletions(self, client: httpx.AsyncClient | None = None) -> bool:
+        with transaction() as db:
+            ensure_deletion_table(db)
+            rows = db.execute(
+                """SELECT id, slug, platform, capture_date, title, price_cny, seller_name, item_url
+                   FROM sample_deletions ORDER BY id LIMIT 100"""
+            ).fetchall()
+        if not rows:
+            return True
+        if not self.enabled or not self.url or not self.token:
+            return False
+        ids = [r["id"] for r in rows]
+        payload = [
+            SampleDeletion(
+                slug=r["slug"],
+                platform=r["platform"],
+                capture_date=r["capture_date"],
+                title=r["title"],
+                price_cny=r["price_cny"],
+                seller_name=r["seller_name"],
+                item_url=r["item_url"],
+            ).model_dump(mode="json")
+            for r in rows
+        ]
+        try:
+            if client is not None:
+                response = await client.post("api/publication/delete-samples", json=payload)
+            else:
+                async with self.client(self.url, self.token) as session:
+                    response = await session.post("api/publication/delete-samples", json=payload)
+            response.raise_for_status()
+        except Exception as exc:
+            log.warning("删样同步失败 (%s)", self.describe(exc))
+            return False
+        placeholders = ",".join("?" for _ in ids)
+        with transaction() as db:
+            db.execute(f"DELETE FROM sample_deletions WHERE id IN ({placeholders})", ids)
+        return True
+
     async def publish(self, client, force=False):
+        await self.flush_deletions(client)
         if self.checked is None or time.monotonic() - self.checked >= 60:
             self.known = await self.manifest(client)
             self.checked = time.monotonic()

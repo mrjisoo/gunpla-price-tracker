@@ -53,6 +53,17 @@ class PublicFX(BaseModel):
     fetched_at: str
 
 
+class SampleDeletion(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    slug: str = Field(min_length=1, max_length=256)
+    platform: Literal["xianyu", "pdd"]
+    capture_date: date
+    title: str = ""
+    price_cny: float
+    seller_name: str = ""
+    item_url: str = ""
+
+
 class ModelPrice(BaseModel):
     model_config = ConfigDict(extra="forbid")
     slug: str = Field(min_length=1, max_length=256)

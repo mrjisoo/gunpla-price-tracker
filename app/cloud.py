@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 
 from .db import ROOT, transaction
-from .public_data import ModelPrice, sync_token
+from .public_data import ModelPrice, SampleDeletion, sync_token
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS version(id INTEGER PRIMARY KEY, changed INTEGER NOT NULL);
@@ -120,6 +120,14 @@ def create_cloud():
                            [(m.slug, m.model_dump_json()) for m in models])
             db.execute("UPDATE version SET changed=changed+1 WHERE id=1")
         return {"accepted": len(models)}
+
+    @app.post("/api/publication/delete-samples", dependencies=[Depends(collector)])
+    def delete_samples(items: list[SampleDeletion]):
+        if not 1 <= len(items) <= 100:
+            raise HTTPException(422, "每批需包含 1 至 100 条删样记录")
+        with transaction(path) as db:
+            removed = sum(cloud_pricing.delete_sample(db, item) for item in items)
+        return {"deleted": removed}
 
     def account(db, request):
         return db.execute("""SELECT users.id,name FROM sessions JOIN users ON users.id=user_id

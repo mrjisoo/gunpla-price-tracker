@@ -1,12 +1,13 @@
 """Commit incoming samples, daily metrics and the public view in one cloud transaction."""
-from .db import unpack_kit
-from .public_data import ModelPrice, PublicSample, Quote
+from .db import now, unpack_kit
+from .public_data import ModelPrice, PublicSample, Quote, SampleDeletion
 from .publisher import public_item_url
 from .schemas import Kit
 from .services.catalog_service import _defaults, _insert_kit, _install_wiki, search_term
 from .services.fx_service import rate_for, store_rate
-from .services.pricing_engine import aggregate_day, append_rows, confidence
+from .services.pricing_engine import aggregate_day, append_rows, buy_signal, confidence, low_cluster, mainstream_price, suan
 from .services.settings_service import read_settings
+from statistics import mean
 
 
 def setup(db):
@@ -73,3 +74,163 @@ def merge(db, platform, result):
                   DO UPDATE SET payload=excluded.payload""",(model.slug,model.model_dump_json()))
     db.execute("UPDATE version SET changed=changed+1 WHERE id=1")
     return valid
+
+
+def _find_matching_raw_ids(db, kit_id: int, item: SampleDeletion, day: str, canonical_url: str) -> list[int]:
+    rows = db.execute(
+        """SELECT id, title, price_cny, coalesce(seller_name,'') AS seller_name, coalesce(item_url,'') AS item_url
+           FROM raw_listings WHERE kit_id=? AND platform=? AND capture_date=?""",
+        (kit_id, item.platform, day),
+    ).fetchall()
+    exact = [
+        r["id"] for r in rows
+        if r["title"] == item.title
+        and abs(float(r["price_cny"]) - item.price_cny) < 1e-6
+        and r["seller_name"] == (item.seller_name or "")
+        and r["item_url"] == canonical_url
+    ]
+    if exact:
+        return exact
+    title_price = [
+        r for r in rows
+        if r["title"] == item.title and abs(float(r["price_cny"]) - item.price_cny) < 1e-6
+    ]
+    if canonical_url:
+        by_url = [r["id"] for r in title_price if r["item_url"] == canonical_url]
+        if by_url:
+            return by_url
+    return [r["id"] for r in title_price]
+
+
+def _rebuild_custom_day(model: ModelPrice, item: SampleDeletion, settings: dict) -> None:
+    day = item.capture_date
+    fx = model.fx.suan_rate if model.fx else 0.0
+    kit_stub = {"target_suan": model.target_suan}
+    price_key = {"mainstream": "mainstream", "min": "minimum", "low_cluster": "low_cluster"}[model.metric]
+    model.quotes = [q for q in model.quotes if q.day != day]
+    day_samples = [s for s in model.samples if s.capture_date == day]
+    if not day_samples:
+        return
+    pooled: list[float] = []
+    stamp = now()
+    for p in ("xianyu", "pdd"):
+        p_valid = sorted(s.price_cny for s in day_samples if s.platform == p and s.status == "valid")
+        if not any(s.platform == p for s in day_samples):
+            continue
+        pooled.extend(p_valid)
+        if p_valid:
+            vals = {
+                "minimum": p_valid[0],
+                "mainstream": mainstream_price(p_valid),
+                "low_cluster": round(mean(low_cluster(p_valid, settings)), 2),
+            }
+            val = vals[price_key]
+            model.quotes.append(Quote(
+                platform=p, day=day, updated_at=stamp, price=val,
+                minimum=vals["minimum"], mainstream=vals["mainstream"], low_cluster=vals["low_cluster"],
+                fx_suan=fx, count=len(p_valid),
+                signal=buy_signal(suan(val, model.msrp_jpy), kit_stub, settings, fx),
+            ))
+    pooled.sort()
+    if pooled:
+        vals = {
+            "minimum": pooled[0],
+            "mainstream": mainstream_price(pooled),
+            "low_cluster": round(mean(low_cluster(pooled, settings)), 2),
+        }
+        val = vals[price_key]
+        model.quotes.append(Quote(
+            platform="all", day=day, updated_at=stamp, price=val,
+            minimum=vals["minimum"], mainstream=vals["mainstream"], low_cluster=vals["low_cluster"],
+            fx_suan=fx, count=len(pooled),
+            signal=buy_signal(suan(val, model.msrp_jpy), kit_stub, settings, fx),
+        ))
+    model.quotes.sort(key=lambda q: q.day, reverse=True)
+
+
+def delete_sample(db, item: SampleDeletion) -> int:
+    current = db.execute("SELECT payload FROM prices WHERE slug=?", (item.slug,)).fetchone()
+    if not current:
+        return 0
+    model = ModelPrice.model_validate_json(current[0])
+    day = item.capture_date.isoformat()
+    canonical_url = public_item_url(item.item_url or "", item.platform)
+    row = db.execute("SELECT * FROM kits WHERE slug=? AND edition_type='regular'", (item.slug,)).fetchone()
+    if row is None:
+        # Custom kit present only in prices payload.
+        matches = [
+            s for s in model.samples
+            if s.platform == item.platform
+            and s.capture_date == item.capture_date
+            and s.title == item.title
+            and abs(s.price_cny - item.price_cny) < 1e-6
+            and s.seller_name == (item.seller_name or "")
+            and s.item_url == canonical_url
+        ]
+        if not matches:
+            matches = [
+                s for s in model.samples
+                if s.platform == item.platform
+                and s.capture_date == item.capture_date
+                and s.title == item.title
+                and abs(s.price_cny - item.price_cny) < 1e-6
+            ]
+            if canonical_url:
+                url_matches = [s for s in matches if s.item_url == canonical_url]
+                if url_matches:
+                    matches = url_matches
+        if not matches:
+            return 0
+        remove_ids = {s.id for s in matches}
+        model.samples = [s for s in model.samples if s.id not in remove_ids]
+        settings = read_settings(db)
+        settings["default_metric"] = model.metric
+        _rebuild_custom_day(model, item, settings)
+        db.execute("UPDATE prices SET payload=? WHERE slug=?", (model.model_dump_json(), model.slug))
+        db.execute("UPDATE version SET changed=changed+1 WHERE id=1")
+        return len(remove_ids)
+
+    kit = unpack_kit(row)
+    key = kit["id"]
+    settings = read_settings(db)
+    settings["default_metric"] = model.metric
+    kit["target_suan"] = model.target_suan
+    if model.fx:
+        fx = model.fx.model_dump(mode="json")
+        if not db.execute("SELECT 1 FROM fx_rates WHERE rate_date=?", (fx["rate_date"],)).fetchone():
+            store_rate(db, dict(fx, jpy_to_cny=fx["suan_rate"]/100))
+
+    # Import legacy solo snapshot day once so deletion can reaggregate accurately.
+    if not db.execute("SELECT 1 FROM raw_listings WHERE kit_id=? AND capture_date=?", (key, day)).fetchone():
+        db.executemany(
+            """INSERT INTO raw_listings(kit_id,platform,capture_date,captured_at,source_method,
+               title,price_cny,seller_name,item_url,condition_tag,status,batch_id)
+               VALUES(?,?,?,?,?,?,?,?,?,'','valid','legacy')""",
+            [(key, s.platform, day, s.captured_at.isoformat(), s.source_method, s.title, s.price_cny,
+              s.seller_name, s.item_url) for s in model.samples if s.capture_date == item.capture_date],
+        )
+
+    raw_ids = _find_matching_raw_ids(db, key, item, day, canonical_url)
+    if not raw_ids:
+        return 0
+    placeholders = ",".join("?" for _ in raw_ids)
+    db.execute(f"DELETE FROM raw_listings WHERE id IN ({placeholders})", raw_ids)
+    metrics = aggregate_day(db, kit, day, settings)
+    model.quotes = [q for q in model.quotes if q.day != item.capture_date]
+    price_key = {"mainstream": "mainstream_price_cny", "min": "min_price_cny", "low_cluster": "low_cluster_avg_cny"}[model.metric]
+    for p, m in metrics.items():
+        model.quotes.append(Quote(
+            platform=p, day=day, updated_at=m["updated_at"], price=m[price_key],
+            minimum=m["min_price_cny"], mainstream=m["mainstream_price_cny"], low_cluster=m["low_cluster_avg_cny"],
+            fx_suan=m["fx_suan"], count=m["valid_count"], signal=m["buy_signal"],
+        ))
+    model.quotes.sort(key=lambda q: q.day, reverse=True)
+    model.samples = [s for s in model.samples if s.capture_date != item.capture_date]
+    for r in db.execute("SELECT * FROM raw_listings WHERE kit_id=? AND capture_date=?", (key, day)):
+        score, evidence = confidence(kit, r["title"])
+        fields = {k: r[k] for k in PublicSample.model_fields if k in r.keys()}
+        model.samples.append(PublicSample(**fields, confidence=score, evidence=evidence))
+    model.samples.sort(key=lambda s: (-s.capture_date.toordinal(), s.price_cny, s.id))
+    db.execute("UPDATE prices SET payload=? WHERE slug=?", (model.model_dump_json(), model.slug))
+    db.execute("UPDATE version SET changed=changed+1 WHERE id=1")
+    return len(raw_ids)

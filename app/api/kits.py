@@ -1,9 +1,10 @@
 from datetime import date as Date
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from ..db import find_kit, transaction
+from ..publisher import record_sample_deletion
 from ..services.settings_service import read_settings
 from ..schemas import Kit
 from ..services import catalog_service as catalog, pricing_engine
@@ -69,15 +70,31 @@ def rebuild(kit_id: int) -> dict:
     return detail(kit_id)
 
 @router.delete("/{kit_id}/samples/{sample_id}")
-def delete_sample(kit_id: int, sample_id: int) -> dict:
+async def delete_sample(kit_id: int, sample_id: int, request: Request) -> dict:
+    publisher = getattr(request.app.state, "publisher", None)
+    queued = False
     with transaction() as db:
         kit = find_kit(db, kit_id)
         row = db.execute(
-            "SELECT capture_date FROM raw_listings WHERE kit_id=? AND id=?",
+            """SELECT capture_date, platform, title, price_cny, seller_name, item_url
+               FROM raw_listings WHERE kit_id=? AND id=?""",
             (kit_id, sample_id),
         ).fetchone()
         if row is None:
             raise KeyError(sample_id)
         db.execute("DELETE FROM raw_listings WHERE kit_id=? AND id=?", (kit_id, sample_id))
-        pricing_engine.aggregate_day(db, kit, row[0], read_settings(db))
-    return {"deleted": True}
+        pricing_engine.aggregate_day(db, kit, row["capture_date"], read_settings(db))
+        if publisher and publisher.enabled and row["platform"] in ("xianyu", "pdd"):
+            record_sample_deletion(
+                db,
+                slug=kit["slug"],
+                platform=row["platform"],
+                capture_date=row["capture_date"],
+                title=row["title"],
+                price_cny=row["price_cny"],
+                seller_name=row["seller_name"] or "",
+                item_url=row["item_url"] or "",
+            )
+            queued = True
+    cloud_synced = await publisher.flush_deletions() if queued else False
+    return {"deleted": True, "cloud_synced": cloud_synced}

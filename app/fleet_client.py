@@ -135,6 +135,7 @@ class FleetClient:
             db.execute("""DELETE FROM fleet_outbox WHERE job IN
                 (SELECT id FROM sync_jobs WHERE status IN ('completed','failed','cancelled')) AND day<date('now','-1 day')""")
         self.apply(data)
+        await self.pub.flush_deletions(client)
         data.pop("deliveries",None)
         data.pop("assignments")
         self.view=data
