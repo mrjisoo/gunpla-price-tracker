@@ -6,3 +6,4 @@ pydantic>=2.0
 pytest
 playwright
 python-dotenv
+mcp>=2.0

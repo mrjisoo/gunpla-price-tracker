@@ -128,6 +128,61 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 
 ---
 
+## MCP 服务端
+
+项目提供基于官方 `mcp>=2.0`（`MCPServer`）的 MCP 服务端 `app/mcp_server.py`，通过 HTTP 代理连接正在运行的本地采集端（默认 `http://127.0.0.1:8787`），与网页端共享实时采集队列、浏览器会话与数据库状态。
+
+### 安装与环境变量
+依赖已包含在 `requirements.txt`（`mcp>=2.0`），安装后可通过以下环境变量配置连接目标：
+- `GUNPLA_API_BASE`：后端服务地址，默认 `http://127.0.0.1:8787`（本机回环地址自动绕过系统代理）
+- `GUNPLA_MCP_TIMEOUT`：单次 HTTP 请求超时秒数，默认 `30`
+
+### 启动方式
+
+- **stdio 模式（推荐给桌面 AI 客户端）**：
+
+```sh
+.venv/bin/python -m app.mcp_server
+```
+
+- **streamable-http 模式**：
+
+```sh
+.venv/bin/python -m app.mcp_server --transport streamable-http --host 127.0.0.1 --port 8789
+```
+
+（也支持 `--transport sse` 与 `--api-base http://127.0.0.1:8787` 参数。）
+
+### MCP 客户端配置示例
+
+将占位路径替换为你的实际安装目录：
+
+```json
+{
+  "mcpServers": {
+    "gunpla-price-tracker": {
+      "command": "/path/to/.venv/bin/python",
+      "args": ["-m", "app.mcp_server"],
+      "cwd": "/path/to/gunpla-price-tracker",
+      "env": {
+        "GUNPLA_API_BASE": "http://127.0.0.1:8787"
+      }
+    }
+  }
+}
+```
+
+### 已提供工具（22 项）与只读资源（3 项）
+
+- **价格与概览查询**：`get_overview`、`query_today_prices`（默认仅返回今日有快照的模型，支持主流价/低位聚类均价/最低价）、`get_kit_detail`（含趋势与报价样本）、`list_buy_deals`、`get_fx_rate`
+- **采集调度与多端控制**：`start_collection`（支持本地采集或云端多端协作任务）、`list_sync_jobs`、`control_sync_job`、`get_fleet_status`、`control_fleet_run`
+- **后台配置、模型与样本维护**：`get_settings`、`update_settings`（可选立即重算全部快照）、`set_fx_override`、`update_kit`、`manage_samples`（新增手动报价/重算聚合/删除误判样本）
+- **账号池与登录态管理**：`list_accounts`、`manage_account_pool`、`open_login_window`、`manage_login_state`（导入或删除，不在返回内容中回显登录态）
+- **云端同步与报价导出**：`get_cloud_sync_config`、`update_cloud_sync_config`（支持测试连接、保留现有密钥及触发全量同步）、`export_quotes`
+- **只读资源**：`gunpla://overview`、`gunpla://settings`、`gunpla://accounts`
+
+---
+
 ## 项目结构
 
 ```text
@@ -136,6 +191,7 @@ gunpla-price-tracker/
 │   ├── main.py                    # 按 GUNPLA_ROLE 分发 collector / cloud 应用
 │   ├── collector.py               # 本地采集端 FastAPI 入口、多端客户端与云端设置接口
 │   ├── cloud.py                   # 云端只读行情站 FastAPI 入口、账户与关注接口
+│   ├── mcp_server.py              # MCP 服务端（代理本地 HTTP API，提供查询/采集/配置工具）
 │   ├── fleet.py                   # 云端多节点任务队列、心跳与租约调度
 │   ├── fleet_client.py            # 本地多端客户端与 fleet_outbox 上报
 │   ├── cloud_pricing.py           # 云端原始样本入库与统一日快照聚合
