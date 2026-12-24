@@ -129,6 +129,7 @@ class Active:
     seen_kits: set = field(default_factory=set)
     stream_open: bool = False
     work_event: asyncio.Event = field(default_factory=asyncio.Event)
+    kit_outcomes: dict[int, dict] = field(default_factory=dict)
 
     def __post_init__(self):
         self.gate.set()
@@ -627,14 +628,30 @@ class SyncManager:
                           "waiting_human" if live and all(w["state"] in ("verify","cooling") for w in live) else "running")
         valid = sum(w["valid"] for w in workers)
         filtered = sum(w["filtered"] for w in workers)
+        priced_kits = sum(1 for o in a.kit_outcomes.values() if o.get("priced"))
+        failed_kits = [
+            {k: v for k, v in o.items() if k != "priced"}
+            for o in a.kit_outcomes.values()
+            if not o.get("priced")
+        ]
+        failed_kit_count = len(failed_kits)
         tick = time.monotonic()
         elapsed = a.scope.get("elapsed",0)
         if getattr(a,"last_tick",None) is not None:
             elapsed += tick-a.last_tick
         a.last_tick = tick if state=="running" else None
         a.scope["elapsed"] = elapsed
-        info = a.scope | dict(workers=workers, searched=total, quotes=count, valid=valid, filtered=filtered, errors=errors)
-        message = (f"已搜索 {total} · 原始报价 {count} · 云端核算" if a.scope.get("fleet") else f"已搜索 {total} · 原始报价 {count} · 有效报价 {valid} · 过滤数量 {filtered}") + (f" · {errors} 次异常" if errors else "")
+        info = a.scope | dict(
+            workers=workers, searched=total, quotes=count, valid=valid, filtered=filtered,
+            errors=errors, priced_kits=priced_kits, failed_kits=failed_kits, failed_kit_count=failed_kit_count,
+        )
+        base_msg = (
+            f"已搜索 {total} · 原始报价 {count} · 云端核算"
+            if a.scope.get("fleet")
+            else f"已搜索 {total} · 原始报价 {count} · 有效报价 {valid} · 过滤数量 {filtered}"
+        )
+        outcome_msg = f" · 有效模型 {priced_kits}" + (f" · 未抓到 {failed_kit_count}" if failed_kit_count else "")
+        message = base_msg + outcome_msg + (f" · {errors} 次异常" if errors else "")
         if a.platform=="pdd":
             reasons=list(dict.fromkeys(w.get("diagnostic") or w.get("prompt") for w in workers
                                        if w.get("diagnostic") or w.get("prompt")))
@@ -766,6 +783,7 @@ class SyncManager:
                             terms = []
                             rows = []
                             successful = False
+                            kit_error = ""
                             try:
                                 options = catalog_service.search_terms(kit,a.platform) if "slug" in kit else [""]
                                 for term in options[:(2 if a.platform=="pdd" else 3)]:
@@ -835,8 +853,15 @@ class SyncManager:
                                 break
                             except Exception as exc:
                                 failures += 1
-                                w.update(errors=w["errors"]+1, error=str(exc)[:140])
+                                kit_error = str(exc)[:140] or "采集异常"
+                                w.update(errors=w["errors"]+1, error=kit_error)
                                 if not a.uses_edge:
+                                    a.kit_outcomes[kit["id"]] = dict(
+                                        priced=False, kit_id=kit["id"], slug=kit.get("slug", ""),
+                                        code=kit.get("code", ""), name_zh=kit.get("name_zh", ""),
+                                        grade=kit.get("grade", ""), platform=a.platform, kind="error",
+                                        raw=0, valid=0, filtered=0, reason=kit_error, keywords=list(terms),
+                                    )
                                     in_flight = None
                                     raise
                                 if a.platform == "pdd":
@@ -861,7 +886,7 @@ class SyncManager:
                                 w.pop("diagnostic", None)
                                 w.pop("prompt", None)
                             in_flight = None
-                            stats = dict(raw=0, valid=0, filtered=0)
+                            stats = dict(raw=0, valid=0, filtered=0, top_reason="")
                             checkpoint = (key,kit["id"],json.dumps(terms,ensure_ascii=False))
                             if a.scope.get("fleet") and (successful or rows):
                                 from ..publisher import public_item_url
@@ -876,9 +901,48 @@ class SyncManager:
                                                (key, kit["id"], date.today().isoformat(), json.dumps(items)))
                                     db.execute("INSERT OR IGNORE INTO sync_checks VALUES (?,?,?)",checkpoint)
                                 stats["raw"] = len(items)
+                                # Preview valid/filtered in memory so failed_kits is available immediately on collector.
+                                preview_rows = [
+                                    dict(
+                                        title=item.get("title") or "",
+                                        price_cny=item.get("price_cny") or 0,
+                                        seller_name=item.get("seller_name") or "",
+                                        item_url=item.get("item_url") or "",
+                                        condition_tag=item.get("condition_tag") or "",
+                                        platform=a.platform,
+                                        source_method=source,
+                                        batch_id="fleet_preview",
+                                    )
+                                    for item in items
+                                ]
+                                preview_valid = pricing_engine.clean(preview_rows, kit, settings) if preview_rows and "msrp_jpy" in kit and "match_tokens" in kit else []
+                                preview_valid_count = len(preview_valid)
+                                if preview_valid_count > 0:
+                                    a.kit_outcomes[kit["id"]] = {"priced": True}
+                                else:
+                                    if not successful:
+                                        kind, reason = "error", kit_error or "采集异常"
+                                    elif not preview_rows:
+                                        kind, reason = "no_raw", "未搜索到商品"
+                                    else:
+                                        kind = "filtered"
+                                        reason = pricing_engine.summarize_filtered_reason(preview_rows) or f"原始 {len(preview_rows)} 条全部被过滤"
+                                    a.kit_outcomes[kit["id"]] = dict(
+                                        priced=False, kit_id=kit["id"], slug=kit.get("slug", ""),
+                                        code=kit.get("code", ""), name_zh=kit.get("name_zh", ""),
+                                        grade=kit.get("grade", ""), platform=a.platform, kind=kind,
+                                        raw=len(preview_rows), valid=0, filtered=len(preview_rows),
+                                        reason=reason, keywords=list(terms),
+                                    )
                             elif successful and not rows:
                                 with transaction() as db:
                                     db.execute("INSERT OR IGNORE INTO sync_checks VALUES (?,?,?)",checkpoint)
+                                a.kit_outcomes[kit["id"]] = dict(
+                                    priced=False, kit_id=kit["id"], slug=kit.get("slug", ""),
+                                    code=kit.get("code", ""), name_zh=kit.get("name_zh", ""),
+                                    grade=kit.get("grade", ""), platform=a.platform, kind="no_raw",
+                                    raw=0, valid=0, filtered=0, reason="未搜索到商品", keywords=list(terms),
+                                )
                             elif rows:
                                 # Commit one result atomically before advancing the platform counter.
                                 stats = pricing_engine.ingest_listings(kit["id"], a.platform, rows, source, checkpoint=checkpoint)["batch_stats"]
@@ -886,6 +950,24 @@ class SyncManager:
                                     with transaction() as db:
                                         db.execute("INSERT OR REPLACE INTO app_settings VALUES ('_edge_profile_ready','true',?)", (now(),))
                                     w["bound"] = True
+                                if stats["valid"] > 0:
+                                    a.kit_outcomes[kit["id"]] = {"priced": True}
+                                else:
+                                    a.kit_outcomes[kit["id"]] = dict(
+                                        priced=False, kit_id=kit["id"], slug=kit.get("slug", ""),
+                                        code=kit.get("code", ""), name_zh=kit.get("name_zh", ""),
+                                        grade=kit.get("grade", ""), platform=a.platform, kind="filtered",
+                                        raw=stats["raw"], valid=0, filtered=stats["filtered"],
+                                        reason=stats.get("top_reason") or f"原始 {stats['raw']} 条全部被过滤",
+                                        keywords=list(terms),
+                                    )
+                            else:
+                                a.kit_outcomes[kit["id"]] = dict(
+                                    priced=False, kit_id=kit["id"], slug=kit.get("slug", ""),
+                                    code=kit.get("code", ""), name_zh=kit.get("name_zh", ""),
+                                    grade=kit.get("grade", ""), platform=a.platform, kind="error",
+                                    raw=0, valid=0, filtered=0, reason=kit_error or "采集异常", keywords=list(terms),
+                                )
                             w.update(done=w["done"]+1, quotes=w["quotes"]+stats["raw"],
                                      valid=w["valid"]+stats["valid"], filtered=w["filtered"]+stats["filtered"],
                                      kit=None, name="", state="idle")

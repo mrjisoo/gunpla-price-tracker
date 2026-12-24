@@ -129,7 +129,37 @@ async def full_publication(request: Request):
 @app.get("/api/fleet")
 async def fleet_view(request: Request):
     pub=request.app.state.publisher
-    return dict(pub.fleet.view, mode=pub.mode,enabled=pub.enabled,error=pub.fleet.error,node=pub.fleet.node)
+    view=dict(pub.fleet.view, mode=pub.mode,enabled=pub.enabled,error=pub.fleet.error,node=pub.fleet.node)
+    failed=view.get("failed_kits")
+    if isinstance(failed, list) and failed:
+        with transaction(write=False) as db:
+            id_map={r["slug"]: r["id"] for r in db.execute("SELECT slug, id FROM kits")}
+        local_detail={}
+        for job in sync.list_jobs(30):
+            scope=job.get("scope") or {}
+            if not scope.get("fleet"):
+                continue
+            for item in scope.get("failed_kits") or []:
+                slug=item.get("slug")
+                plat=item.get("platform")
+                if slug and plat and (slug, plat) not in local_detail:
+                    local_detail[(slug, plat)]=item
+        enriched=[]
+        for item in failed:
+            copy=dict(item)
+            slug=copy.get("slug")
+            plat=copy.get("platform")
+            if slug in id_map:
+                copy["kit_id"]=id_map[slug]
+            extra=local_detail.get((slug, plat))
+            if extra:
+                if extra.get("keywords") and not copy.get("keywords"):
+                    copy["keywords"]=extra["keywords"]
+                if extra.get("reason") and copy.get("kind") == "filtered":
+                    copy["reason"]=extra["reason"]
+            enriched.append(copy)
+        view["failed_kits"]=enriched
+    return view
 
 
 @app.post("/api/fleet/{action}")

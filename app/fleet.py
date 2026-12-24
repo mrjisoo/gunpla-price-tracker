@@ -74,7 +74,9 @@ def summary(db, now):
     if not run:
         return dict(peers=peers,run=None)
     groups = [dict(row) for row in db.execute("""SELECT node,platform,state,count(*) AS n,
-        sum(raw) AS raw,sum(valid) AS valid FROM units WHERE run=? GROUP BY node,platform,state""",(run["id"],))]
+        sum(raw) AS raw,sum(valid) AS valid,
+        sum(CASE WHEN valid > 0 THEN 1 ELSE 0 END) AS priced
+        FROM units WHERE run=? GROUP BY node,platform,state""",(run["id"],))]
     counts = Counter()
     for row in groups:
         counts[row["state"]] += row["n"]
@@ -84,8 +86,38 @@ def summary(db, now):
                    ("failed" if counts["failed"] else "completed",run["id"]))
         run=latest(db)
     pending = db.execute("SELECT count(*) FROM units WHERE payload IS NOT NULL").fetchone()[0]
-    return dict(peers=peers,run=dict(run),groups=groups,total=total,done=counts["done"],pending_merge=pending,
-                failed=counts["failed"],queued=counts["queued"])
+    priced_kits = sum(row["priced"] or 0 for row in groups if row["state"] == "done")
+    failed_kits = [
+        {
+            "slug": r["slug"],
+            "code": r["code"],
+            "name_zh": r["name_zh"],
+            "grade": r["grade"],
+            "platform": r["platform"],
+            "node": r["node"],
+            "state": r["state"],
+            "kind": "error" if r["state"] == "failed" else ("no_raw" if r["raw"] == 0 else "filtered"),
+            "raw": r["raw"],
+            "valid": r["valid"],
+            "reason": "采集执行失败" if r["state"] == "failed" else ("未搜索到商品" if r["raw"] == 0 else f"原始 {r['raw']} 条全部被过滤"),
+        }
+        for r in db.execute(
+            """SELECT u.slug, u.platform, u.node, u.state, u.raw, u.valid,
+                      coalesce(k.code, '') AS code, coalesce(k.name_zh, u.slug) AS name_zh,
+                      coalesce(k.grade, '') AS grade
+               FROM units u LEFT JOIN kits k ON k.slug = u.slug
+               WHERE u.run = ? AND (u.state = 'failed' OR (u.state = 'done' AND u.valid = 0))
+               ORDER BY CASE WHEN u.state = 'failed' THEN 0 ELSE 1 END, u.id""",
+            (run["id"],),
+        ).fetchall()
+    ]
+    return dict(
+        peers=peers, run=dict(run), groups=groups, total=total, done=counts["done"],
+        pending_merge=pending, failed=counts["failed"], queued=counts["queued"],
+        priced_kits=priced_kits,
+        no_quote_count=sum(1 for x in failed_kits if x["state"] == "done"),
+        failed_kits=failed_kits,
+    )
 
 
 def report_work(db, beat, report, now):

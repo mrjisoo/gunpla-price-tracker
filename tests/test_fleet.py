@@ -202,3 +202,159 @@ def test_fleet_client_streams_without_restarting_browser(db, tmp_path, monkeypat
             assert {acct for acct, _ in scraped} == {1, 2}
 
         asyncio.run(scenario())
+
+
+def test_fleet_and_local_priced_and_failed_kits_tracking(db, tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import MagicMock
+    from app.collector import app as collector_app
+    from app.fleet_client import FleetClient
+    from app.publisher import Publisher
+    from app.services import catalog_service, sync_service
+
+    cloud_db = tmp_path / "cloud_stats.db"
+    monkeypatch.setenv("GUNPLA_CLOUD_DB", str(cloud_db))
+    monkeypatch.setenv("GUNPLA_SYNC_TOKEN", "x" * 48)
+    monkeypatch.setenv("GUNPLA_CLOUD_URL", "http://127.0.0.1:8788")
+    monkeypatch.setenv("GUNPLA_NODE_MODE", "primary")
+
+    with TestClient(create_cloud()) as web:
+        web.headers["Authorization"] = "Bearer " + "x" * 48
+        with sqlite3.connect(cloud_db) as cdb:
+            rows = cdb.execute("SELECT slug, name_zh, msrp_jpy FROM kits ORDER BY id LIMIT 4").fetchall()
+        (s_ok, n_ok, m_ok), (s_filt, _, _), (s_empty, _, _), (s_err, _, _) = rows
+        node = dict(node="n1", name="node1", primary=True, capacity={"xianyu": 4})
+        web.post("/api/fleet/beat", json=node).raise_for_status()
+        web.post("/api/fleet/start", json={"targets": {"xianyu": [s_ok, s_filt, s_empty, s_err]}}).raise_for_status()
+        assign = web.post("/api/fleet/beat", json=node).json()["assignments"][0]
+        lease = assign["lease"]
+        results = [
+            dict(slug=s_ok, day="2026-12-23", rows=[dict(title=n_ok + " 全新未拼", price_cny=m_ok * 0.05)]),
+            dict(slug=s_filt, day="2026-12-23", rows=[dict(title="无关配件", price_cny=10)]),
+            dict(slug=s_empty, day="2026-12-23", rows=[]),
+        ]
+        summary = web.post(
+            "/api/fleet/beat",
+            json=dict(node="n1", name="node1", primary=True, capacity={"xianyu": 4},
+                      reports=[dict(lease=lease, state="failed", results=results)]),
+        ).json()
+        assert summary["priced_kits"] == 1
+        assert summary["no_quote_count"] == 2
+        assert summary["failed"] == 1
+        assert sum(g["priced"] for g in summary["groups"] if g["state"] == "done") == 1
+        by_slug = {item["slug"]: item for item in summary["failed_kits"]}
+        assert set(by_slug.keys()) == {s_filt, s_empty, s_err}
+        assert by_slug[s_filt]["kind"] == "filtered"
+        assert by_slug[s_empty]["kind"] == "no_raw"
+        assert by_slug[s_err]["kind"] == "error"
+
+    # Verify local sync_service records priced_kits and failed_kits (no_raw / filtered / priced)
+    k_ok = catalog_service.create_kit({
+        "slug": "stat-ok", "grade": "MG", "code": "SO", "name_zh": "统计成功",
+        "msrp_jpy": 4000, "search_keyword_xianyu": "统计成功", "search_keyword_pdd": "统计成功",
+        "match_tokens": ["统计成功"],
+    })
+    k_filt = catalog_service.create_kit({
+        "slug": "stat-filt", "grade": "MG", "code": "SF", "name_zh": "统计过滤",
+        "msrp_jpy": 4000, "search_keyword_xianyu": "统计过滤", "search_keyword_pdd": "统计过滤",
+        "match_tokens": ["统计过滤"],
+    })
+    k_empty = catalog_service.create_kit({
+        "slug": "stat-empty", "grade": "MG", "code": "SE", "name_zh": "统计空",
+        "msrp_jpy": 4000, "search_keyword_xianyu": "统计空", "search_keyword_pdd": "统计空",
+        "match_tokens": ["统计空"],
+    })
+
+    mgr = sync_service.manager
+    mgr.active.clear()
+    mgr.next_search.clear()
+    monkeypatch.setattr(sync_service.SyncManager, "dispatch", lambda self, a, account: asyncio.sleep(0))
+    monkeypatch.setattr(sync_service.SyncManager, "schedule_next_search", lambda self, p, n: None)
+
+    from urllib.parse import unquote
+
+    async def fake_collect(page, url, verify, resume, cancel):
+        decoded = unquote(url)
+        if "统计成功" in decoded:
+            return [{"title": "万代 MG 统计成功 全新未拼", "price_cny": 200.0, "item_url": ""}]
+        if "统计过滤" in decoded:
+            return [{"title": "无关商品", "price_cny": 100.0, "item_url": ""}]
+        return []
+
+    from contextlib import asynccontextmanager
+    from app.collectors import edge_playwright as edge
+
+    @asynccontextmanager
+    async def fake_browser(platform, account):
+        page = MagicMock()
+        page._tracker_platform = platform
+        page._tracker_account = account
+        yield page
+
+    monkeypatch.setattr(edge, "browser", fake_browser)
+    monkeypatch.setattr(edge, "collect", fake_collect)
+    mgr._save_pool_state("xianyu", [1], [1])
+    pub = Publisher()
+    pub.fleet = FleetClient(pub)
+    async def run_local_and_fleet():
+        try:
+            job = mgr.trigger_sync("auto", scope="kit_ids", kit_ids=[k_ok["id"], k_filt["id"], k_empty["id"]], platforms=["xianyu"])
+            tasks = [a.task for a in list(mgr.active.values()) if a.task]
+            if tasks:
+                await asyncio.gather(*tasks)
+
+            fleet_job = mgr.trigger_sync("auto", scope="kit_ids", kit_ids=[k_ok["id"], k_filt["id"], k_empty["id"]], platforms=["xianyu"], fleet=True)
+            tasks = [a.task for a in list(mgr.active.values()) if a.task]
+            if tasks:
+                await asyncio.gather(*tasks)
+            return job["id"], fleet_job["id"]
+        finally:
+            mgr.active.clear()
+
+    local_job_id, fleet_job_id = asyncio.run(run_local_and_fleet())
+    stored = sync_service.get_job(local_job_id)
+    assert stored["scope"]["priced_kits"] == 1
+    assert stored["scope"]["failed_kit_count"] == 2
+    assert "有效模型 1" in stored["message"]
+    assert "未抓到 2" in stored["message"]
+    local_failed = {item["slug"]: item for item in stored["scope"]["failed_kits"]}
+    assert set(local_failed.keys()) == {"stat-filt", "stat-empty"}
+    assert local_failed["stat-filt"]["kind"] == "filtered"
+    assert local_failed["stat-filt"]["reason"]
+    assert local_failed["stat-filt"]["keywords"]
+    assert local_failed["stat-empty"]["kind"] == "no_raw"
+
+    fleet_stored = sync_service.get_job(fleet_job_id)
+    assert fleet_stored["scope"]["priced_kits"] == 1
+    assert fleet_stored["scope"]["failed_kit_count"] == 2
+    assert "有效模型 1" in fleet_stored["message"]
+    assert "未抓到 2" in fleet_stored["message"]
+    fleet_failed = {item["slug"]: item for item in fleet_stored["scope"]["failed_kits"]}
+    assert set(fleet_failed.keys()) == {"stat-filt", "stat-empty"}
+    assert fleet_failed["stat-filt"]["kind"] == "filtered"
+    assert fleet_failed["stat-empty"]["kind"] == "no_raw"
+
+    # Verify /api/fleet enriches cloud failed_kits with local kit_id and local keywords/reason
+    pub.fleet.view = {
+        "run": {"id": 9, "state": "completed"},
+        "priced_kits": 1,
+        "failed_kits": [
+            {"slug": "stat-filt", "code": "SF", "name_zh": "统计过滤", "grade": "MG",
+             "platform": "xianyu", "node": "n1", "state": "done", "kind": "filtered",
+             "raw": 1, "valid": 0, "reason": "原始 1 条全部被过滤"},
+        ],
+    }
+    prev = getattr(collector_app.state, "publisher", None)
+    collector_app.state.publisher = pub
+    try:
+        client = TestClient(collector_app)
+        view = client.get("/api/fleet").json()
+        enriched = view["failed_kits"][0]
+        assert enriched["kit_id"] == k_filt["id"]
+        assert enriched["keywords"] == fleet_failed["stat-filt"]["keywords"]
+        assert enriched["reason"] == fleet_failed["stat-filt"]["reason"]
+    finally:
+        if prev is None and hasattr(collector_app.state, "publisher"):
+            delattr(collector_app.state, "publisher")
+        elif prev is not None:
+            collector_app.state.publisher = prev

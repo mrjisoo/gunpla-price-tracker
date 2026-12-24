@@ -817,6 +817,45 @@ async function settings(focus) {
   if(focus==='override')$('#fx input').focus()
 }
 let fleetState={}
+const openFailedPanels=new Set()
+const failedFilters=new Map()
+const failedDataStore=new Map()
+const failedKindNames={error:'执行失败',no_raw:'无结果',filtered:'全部被过滤'}
+document.addEventListener('toggle',e=>{
+  const el=e.target
+  if(el?.matches?.('details.failed-kits')){
+    const id=el.dataset.failedPanel
+    if(!id)return
+    if(el.open)openFailedPanels.add(id)
+    else openFailedPanels.delete(id)
+  }
+},true)
+function failedKitsPanel(panelId, items) {
+  if(!Array.isArray(items)||!items.length)return ''
+  failedDataStore.set(panelId,items)
+  const counts={error:0,no_raw:0,filtered:0}
+  for(const item of items)counts[item.kind]=(counts[item.kind]||0)+1
+  const current=failedFilters.get(panelId)||'all'
+  const shown=current==='all'?items:items.filter(x=>x.kind===current)
+  const isOpen=openFailedPanels.has(panelId)
+  const pill=(k,label,n)=>`<button type="button" class="pill ${current===k?'active':''}" data-a="failedFilter" data-v="${h(panelId+':'+k)}">${label} ${n}</button>`
+  const body=shown.map(item=>{
+    const pName=platform[item.platform]||item.platform||''
+    const title=h(item.name_zh||item.slug||('模型 '+item.kit_id))
+    const code=item.code?` <small>${h(item.code)}</small>`:''
+    const nameEl=item.kit_id!=null
+      ?`<button type="button" class="link-btn" data-a="detail" data-v="${h(item.kit_id)}">${title}${code}</button>`
+      :`<b>${title}${code}</b>`
+    const kind=item.kind||'filtered'
+    const kw=Array.isArray(item.keywords)&&item.keywords.length?`<small class="failed-kw">搜索词：${h(item.keywords.join(' / '))}</small>`:''
+    return `<div class="failed-row"><span class="failed-plat">${h(pName)}</span>${nameEl}<span class="failed-badge kind-${h(kind)}">${h(failedKindNames[kind]||kind)}</span><span class="failed-reason">${h(item.reason||'')}</span>${kw}</div>`
+  }).join('')
+  return `<details class="failed-kits" data-failed-panel="${h(panelId)}"${isOpen?' open':''}>
+    <summary>失败 / 无报价模型（共 ${items.length} 款 · 执行失败 ${counts.error} · 无结果 ${counts.no_raw} · 全部被过滤 ${counts.filtered}）</summary>
+    <div class="failed-toolbar"><div class="row">${pill('all','全部',items.length)}${counts.error?pill('error','执行失败',counts.error):''}${counts.no_raw?pill('no_raw','无结果',counts.no_raw):''}${counts.filtered?pill('filtered','全部被过滤',counts.filtered):''}</div>
+    ${btn('copyFailed','复制列表',panelId)}</div>
+    <div class="failed-list">${body||'<small>当前筛选下暂无模型</small>'}</div></details>`
+}
 function fleetPanel(state) {
   const peers=state.peers||[]
   const online=peers.filter(p=>p.online)
@@ -835,19 +874,25 @@ function fleetPanel(state) {
       const total=items.reduce((n,g)=>n+g.n,0)
       const raw=items.reduce((n,g)=>n+g.raw,0)
       const valid=items.reduce((n,g)=>n+g.valid,0)
+      const hasPriced=items.some(g=>g.priced!=null)
+      const priced=items.filter(g=>g.state==='done').reduce((n,g)=>n+(g.priced||0),0)
       const phase=items.find(g=>['running','paused','waiting_human'].includes(g.state))
-      return label+' '+done+'/'+total+' · 原始 '+raw+' · 有效 '+valid+' · 过滤 '+(raw-valid)+
+      return label+' '+done+'/'+total+(hasPriced?' · 有效模型 '+priced:'')+' · 原始 '+raw+' · 有效 '+valid+' · 过滤 '+(raw-valid)+
         (phase?' · '+statusNames[phase.state]:'')+(count('failed')?' · 失败 '+count('failed'):'')
     }).filter(Boolean)
     return `<div class="row worker"><b>${h(peer.name)} · 采集端</b>
       <small>${peer.online?'在线':'离线'} · ${h(peer.node.slice(0,6))}</small>
       <span class="grow">${h(stats.join('　')||'等待分派')}</span></div>`
   }).join('')
+  const failedList=Array.isArray(state.failed_kits)?state.failed_kits:[]
+  const failedCount=Array.isArray(state.failed_kits)?failedList.length:(state.failed??0)
+  const pricedText=state.priced_kits!=null?state.priced_kits:'—'
   return `<article><div class="row"><h3 class="grow">${h(title)}</h3><small>${online.length} 台在线</small>${controls}</div>
     ${state.error?'<p class="red">'+h(state.error)+'</p>':''}
     ${run?`<div class="row"><progress max="${state.total}" value="${state.done+state.failed}"></progress>
-    <b>已完成 ${state.done} / ${state.total}</b><small>待分派 ${state.queued} · 失败 ${state.failed} · 云端已汇总 ${state.done}</small></div>`:''}
-    ${rows}</article>`
+    <b>已完成 ${state.done} / ${state.total}</b><small>有效模型 ${pricedText} · 无报价/失败 ${failedCount} · 待分派 ${state.queued} · 执行失败 ${state.failed} · 云端已汇总 ${state.done}</small></div>`:''}
+    ${rows}
+    ${failedKitsPanel('fleet',failedList)}</article>`
 }
 async function refreshFleet(){
   try {
@@ -947,19 +992,49 @@ async function poll() {
     const sum=fn=>collecting.reduce((n,j)=>n+Number(fn(j)||0),0)
 
     const latest=jobs.find(j=>!active(j)&&j.scope.valid!=null)
+    const collectFailed=(list)=>{
+      const seen=new Set(),out=[]
+      for(const j of list){
+        for(const item of (j.scope.failed_kits||[])){
+          const key=(item.platform||'')+':'+(item.slug||item.kit_id||item.name_zh)
+          if(seen.has(key))continue
+          seen.add(key);out.push(item)
+        }
+      }
+      return out
+    }
+    const summaryFailed=collecting.length?collectFailed(collecting):(latest?.scope.failed_kits||[])
+    const hasPricedMeta=collecting.length?collecting.some(j=>j.scope.priced_kits!=null):latest?.scope.priced_kits!=null
+    const pricedTotal=collecting.length?sum(j=>j.scope.priced_kits):latest?.scope.priced_kits
     const summary=collecting.length?[
-      sum(j=>j.processed_items)+' / '+sum(j=>j.total_items),sum(j=>j.scope.quotes),
-      sum(j=>j.scope.valid),sum(j=>j.scope.filtered)
-    ]:latest?[progress(latest),latest.scope.quotes,latest.scope.valid,latest.scope.filtered]:null
+      {label:'已搜索',value:sum(j=>j.processed_items)+' / '+sum(j=>j.total_items),cls:''},
+      {label:'有效模型',value:hasPricedMeta?pricedTotal:'—',cls:'stat-ok'},
+      {label:'无报价/失败',value:hasPricedMeta?summaryFailed.length:'—',cls:summaryFailed.length?'stat-warn':''},
+      {label:'原始报价',value:sum(j=>j.scope.quotes),cls:''},
+      {label:'有效报价',value:sum(j=>j.scope.valid),cls:'stat-ok'},
+      {label:'过滤数量',value:sum(j=>j.scope.filtered),cls:''},
+    ]:latest?[
+      {label:'已搜索',value:progress(latest),cls:''},
+      {label:'有效模型',value:hasPricedMeta?pricedTotal:'—',cls:'stat-ok'},
+      {label:'无报价/失败',value:hasPricedMeta?summaryFailed.length:'—',cls:summaryFailed.length?'stat-warn':''},
+      {label:'原始报价',value:latest.scope.quotes,cls:''},
+      {label:'有效报价',value:latest.scope.valid,cls:'stat-ok'},
+      {label:'过滤数量',value:latest.scope.filtered,cls:''},
+    ]:null
     const totals=summary&&!(fleetState.enabled&&fleetState.mode!=='solo')?`<div class="row totals"><b>${collecting.length?'采集总控':'最近一次 · '+jobLabel(latest)}</b>
       <strong>${collecting.length?forecast(collecting):forecast([latest])+' · '+time(latest.finished_at)}</strong>
-      <div class="sync-stats">${['已搜索','原始报价','有效报价','过滤数量'].map((label,i)=>
-        `<div><small>${label}</small><strong>${summary[i]}</strong></div>`).join('')}</div></div>`:''
+      <div class="sync-stats">${summary.map(s=>
+        `<div class="${s.cls}"><small>${s.label}</small><strong>${s.value}</strong></div>`).join('')}</div>
+      ${failedKitsPanel('totals',summaryFailed)}</div>`:''
     $('#jobs').innerHTML=totals+current.map(j=>`<article class="job ${waiting(j)?'wait':''}">
       <div class="row"><b>${jobLabel(j)}</b><progress value="${Number(j.processed_items)}" max="${Number(j.total_items)||1}"></progress>
-      ${progress(j)}${j.scope.workers?`<small>${forecast([j])}</small>`:''}<span class="grow">${h(j.message)}</span>${jobActions(j)}</div>${workerRows(j)}</article>`).join('')
-    if($('#history'))$('#history').innerHTML=table(['任务 / 状态','进度','消息','开始 / 结束','操作'],jobs.map(j=>`<tr>
-      <td>${jobLabel(j)}</td><td>${progress(j)}<small>${h(j.current_kit_name)} ${h(platform[j.current_platform])}</small></td><td>${j.scope.workers?`<strong>${forecast([j])}</strong><br>`:''}${h(j.message?.replaceAll('Edge','Chrome'))}</td><td>${time(j.started_at)}<small>${time(j.finished_at)}</small></td><td>${jobActions(j)}${active(j)?workerRows(j):''}</td></tr>`))
+      ${progress(j)}${j.scope.workers?`<small>${forecast([j])}</small>`:''}<span class="grow">${h(j.message)}</span>${jobActions(j)}</div>${workerRows(j)}${failedKitsPanel('job:'+j.id,j.scope.failed_kits||[])}</article>`).join('')
+    if($('#history'))$('#history').innerHTML=table(['任务 / 状态','进度','消息','开始 / 结束','操作'],jobs.map(j=>{
+      const jFailed=Array.isArray(j.scope.failed_kits)?j.scope.failed_kits:[]
+      const meta=j.scope.priced_kits!=null?`<small>有效模型 ${j.scope.priced_kits} · 未抓到 ${jFailed.length}</small><br>`:''
+      return `<tr>
+      <td>${jobLabel(j)}</td><td>${progress(j)}<small>${h(j.current_kit_name)} ${h(platform[j.current_platform])}</small></td><td>${j.scope.workers?`<strong>${forecast([j])}</strong><br>`:''}${meta}${h(j.message?.replaceAll('Edge','Chrome'))}${failedKitsPanel('hist:'+j.id,jFailed)}</td><td>${time(j.started_at)}<small>${time(j.finished_at)}</small></td><td>${jobActions(j)}${active(j)?workerRows(j):''}</td></tr>`
+    }))
     const done=jobs.filter(j=>!active(j)&&lastJobs.some(old=>old.id===j.id&&active(old)))
     lastJobs=jobs
     pddProgress(jobs)
@@ -1030,6 +1105,36 @@ async function action(a,v,b) {
       if(action==='cancel'&&!confirm('取消云端任务并停止所有设备上的对应采集？'))return
       const state=await post('/api/fleet/'+action,{id:Number(v)})
       $('#fleet').innerHTML=fleetPanel({...fleetState,...state})
+      return
+    }
+    case 'failedFilter':{
+      const idx=v.lastIndexOf(':')
+      if(idx<=0)return
+      const panelId=v.slice(0,idx), kind=v.slice(idx+1)
+      failedFilters.set(panelId,kind)
+      openFailedPanels.add(panelId)
+      if(panelId==='fleet')$('#fleet').innerHTML=fleetPanel(fleetState)
+      else await poll()
+      return
+    }
+    case 'copyFailed':{
+      const items=failedDataStore.get(v)||[]
+      const current=failedFilters.get(v)||'all'
+      const shown=current==='all'?items:items.filter(x=>x.kind===current)
+      const text=shown.map(item=>[
+        platform[item.platform]||item.platform||'',
+        item.code||'',
+        item.name_zh||item.slug||'',
+        failedKindNames[item.kind]||item.kind||'',
+        item.reason||'',
+        Array.isArray(item.keywords)?item.keywords.join(' / '):'',
+      ].join('\t')).join('\n')
+      try{
+        await navigator.clipboard.writeText(text)
+        toast(`已复制 ${shown.length} 条未抓到报价模型`)
+      }catch(e){
+        toast('复制失败，请手动选中复制',true)
+      }
       return
     }
     case 'cloudAccount':

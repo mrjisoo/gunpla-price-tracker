@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from collections import Counter
 from datetime import date
 from sqlite3 import Connection
 from statistics import mean, median
@@ -527,6 +528,20 @@ def append_rows(
     return batch
 
 
+def summarize_filtered_reason(rows: list[dict]) -> str:
+    counts = Counter()
+    for row in rows:
+        if row.get("status") != "valid":
+            raw_reason = str(row.get("filter_reason") or "").strip()
+            if not raw_reason:
+                continue
+            label = raw_reason.split("(", 1)[0].strip() if len(raw_reason) > 36 else raw_reason
+            counts[label or raw_reason] += 1
+    if not counts:
+        return ""
+    return "、".join(f"{reason}({count})" for reason, count in counts.most_common(2))
+
+
 def ingest_listings(
     kit_id: int,
     platform: str,
@@ -566,9 +581,20 @@ def ingest_listings(
                FROM raw_listings WHERE kit_id=? AND platform=? AND capture_date=? AND batch_id=?""",
             (kit_id, platform, day, batch),
         ).fetchone()
+        top_reason = ""
+        if raw > 0 and valid == 0:
+            reason_rows = [
+                {"status": "filtered", "filter_reason": r[0]}
+                for r in db.execute(
+                    """SELECT filter_reason FROM raw_listings
+                       WHERE kit_id=? AND platform=? AND capture_date=? AND batch_id=? AND status!='valid'""",
+                    (kit_id, platform, day, batch),
+                ).fetchall()
+            ]
+            top_reason = summarize_filtered_reason(reason_rows)
         if checkpoint:
             db.execute("INSERT INTO sync_checks VALUES (?,?,?)", checkpoint)
-        stats = dict(raw=raw, valid=valid, filtered=raw-valid)
+        stats = dict(raw=raw, valid=valid, filtered=raw - valid, top_reason=top_reason)
         return results.get(platform, {}) | {"snapshots": results, "matched_kit": kit, "batch_stats": stats}
 
 
