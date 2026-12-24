@@ -46,6 +46,14 @@ HEADLESS_LOGIN_MSG = "无头模式下检测到闲鱼登录失效，请在设置�
 HEADLESS_RISK_MSG = "无头模式下检测到闲鱼风控验证，已暂时冷却该账号"
 
 
+class HumanVerificationRequired(RuntimeError):
+    """An explicit login or verification prompt requiring user interaction."""
+
+    def __init__(self, message: str, page_url: str):
+        super().__init__(message)
+        self.page_url = page_url
+
+
 class LoginRequiredError(RuntimeError):
     """Raised in headless mode when the account session is expired or requires login."""
 
@@ -116,6 +124,10 @@ def _env_truthy(*names: str) -> bool:
 
 def is_headless() -> bool:
     return _env_truthy("GUNPLA_HEADLESS", "RUN_HEADLESS")
+
+
+def verification_window_enabled() -> bool:
+    return is_headless() and _env_truthy("GUNPLA_VERIFY_WINDOW")
 
 
 def _linux_chrome_installed() -> bool:
@@ -875,6 +887,10 @@ async def collect_xianyu(
                     break
 
                 if headless:
+                    if verification_window_enabled() and (
+                        mtop_status == "login" or url_blocked or modal_blocked or body_blocked
+                    ):
+                        raise HumanVerificationRequired(PROMPT, page.url)
                     if mtop_status == "risk" or modal_blocked:
                         raise RiskControlError(HEADLESS_RISK_MSG)
                     if mtop_status == "login" or url_blocked or body_blocked:

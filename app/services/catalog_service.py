@@ -240,6 +240,10 @@ def search_terms(kit, platform):
             continue
         result.append(prefix+choice)
         seen.add(key)
+    if custom and kit[field].strip():
+        # A manually tuned query is already complete. Preserve it verbatim.
+        exact = kit[field].strip()
+        return [exact, *(term for term in result if match_key(term) != match_key(exact))]
     return result or [prefix+body]
 
 

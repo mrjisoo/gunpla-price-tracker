@@ -57,7 +57,7 @@ async def check():
                 },
                 return: null
             };
-            return (""" + pdd.FIBER_CARDS + """)();
+            return (""" + edge.CARDS + """)();
         }""")
         assert len(fiber_rows) == 1
         assert fiber_rows[0]['title'] == '万代 MG 1/100 MSN-02 吉翁号 自护号 高达拼装模型'

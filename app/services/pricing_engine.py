@@ -73,6 +73,8 @@ GENERIC_STEMS = {
     "透明", "电镀", "彩色", "再生", "环保", "金属",
 }
 TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "叙事高达c装备": ("叙述高达c装备", "叙述c装备", "叙事c装备", "nt高达c装备"),
+    "age1泰坦型": ("age1勇将型", "age1泰坦", "age1titus"),
     "00七剑g": ("00七剑g", "00七剑", "007剑"),
     "00大剑装": ("00大剑装", "00xn", "xn00", "xnraiser"),
     "惊异红战士": ("惊异红战士", "红战士"),
@@ -100,6 +102,7 @@ TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
 }
 # Compound modifiers where every term must appear in the title.
 COMPOUND_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "高达mkii提坦斯": ("黑兔", "1.0"),
     "环保霓虹": ("环保", "霓虹"),
 }
 _NOISE_PARTS = {
@@ -182,6 +185,8 @@ def _token_matches(raw_token: str, norm_text: str, compact: str, compact_nf: str
             return True
     elif k in compact:
         return True
+    if k == "age1titus" and re.search(r"(?<![a-z0-9])titus(?![a-z0-9])", norm_text):
+        return True
     if k in COMPOUND_SYNONYMS and all(term in compact for term in COMPOUND_SYNONYMS[k]):
         return True
     if k in TOKEN_SYNONYMS and any(
@@ -226,6 +231,9 @@ def title_error(kit: dict, title: str, text: str) -> str:
         return f"比例/系列不符: {grades[0]}"
     compact = match_key(text)
     compact_nf = _INLINE_FILLER_RE.sub("", compact)
+    if kit.get("slug") in ("mg-rx-178-gundam-mk-ii-titans", "mg-rx-178-gundam-mk-ii-a-e-u-g"):
+        if re.search(r"(?<![0-9])2[.]0(?![0-9])", compact):
+            return "型号版本不符: 2.0"
     for token in kit["exclude_tokens"]:
         if token in ("mgex", "pgu"):
             matched = token in grades

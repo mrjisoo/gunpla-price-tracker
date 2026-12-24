@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from time import time
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, urljoin
 from playwright.async_api import Error, TimeoutError as BrowserTimeout
 
 from ..db import ROOT
@@ -17,97 +17,66 @@ NETWORK = re.compile(r"网络(?:连接)?(?:异常|错误|繁忙)|无法连接网
 INPUT = 'input[type=search]:visible,input[placeholder]:not([type=password]):not([type=tel]):visible,input[type=text]:visible'
 ENTRY = 'a[href*="search"]:visible,[role=search]:visible,[class*="search" i]:visible,[data-testid*="search" i]:visible'
 
-FIBER_CARDS = r"""() => {
-    const rows = [], seen = new Set();
-    const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
-    const clean = s => (s || '').normalize('NFKC').replace(/[\ue000-\uf8ff]/g, '').replace(/\s+/g, ' ').trim();
-    const cutoff = [...document.querySelectorAll('div,span,h2,h3,p')].find(el =>
-        !el.childElementCount && /^(猜你喜欢|为你推荐|相似宝贝|相关推荐)$/.test(clean(el.textContent)) && visible(el));
-    const findGoods = (card) => {
-        let cur = card;
-        for (let up = 0; cur && up < 6 && cur !== document.body; up++, cur = cur.parentElement) {
-            const keys = Object.keys(cur).filter(k =>
-                k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance') || k.startsWith('__reactProps'));
-            for (const fk of keys) {
-                let f = cur[fk];
-                for (let step = 0; f && step < 15; step++, f = f.return) {
-                    const candidates = [f.memoizedProps, f.pendingProps, f.props, f];
-                    for (const props of candidates) {
-                        if (!props || typeof props !== 'object') continue;
-                        const gd = props.goodsData;
-                        if (gd && typeof gd === 'object' && (gd.goodsName || gd.goods_name)) {
-                            return gd;
-                        }
-                    }
-                }
-            }
-        }
-        return null;
-    };
-    const parsePrice = (gd) => {
-        for (const v of [gd.price, gd.minGroupPrice, gd.min_group_price]) {
-            if (Number.isInteger(v) && v > 0) return v / 100;
-            if (typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0) return Number(v) / 100;
-        }
-        const info = String(gd.priceInfo || '').replace(/[¥,\s]/g, '');
-        const m = info.match(/^(\d+(?:\.\d{1,2})?)/);
-        if (m) {
-            const num = Number(m[1]);
-            if (num > 0) return num;
-        }
-        return null;
-    };
-    const visited = new Set();
-    for (const img of document.images) {
-        if (!visible(img) || img.width < 65 || img.height < 65) continue;
-        let card = img.parentElement;
-        for (let n = 0; card && n < 7 && card !== document.body; n++, card = card.parentElement) {
-            if ([...card.querySelectorAll('img')].filter(i => i.width >= 65 && i.height >= 65).length > 1) break;
-            if (!visible(card) || (cutoff && cutoff.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
-            if (visited.has(card)) break;
-            const txt = (card.innerText || '').normalize('NFKC');
-            if (!txt.includes('¥')) continue;
-            visited.add(card);
-            const gd = findGoods(card);
-            if (!gd) continue;
-            const title = clean(gd.goodsName || gd.goods_name || '');
-            const money = parsePrice(gd);
-            if (!title || title.length < 3 || !(money > 0)) continue;
-            const gid = String(gd.goodsID || gd.goods_id || (title + '@' + money));
-            if (seen.has(gid)) break;
-            seen.add(gid);
-            rows.push({title, price_cny: money, item_url: ''});
-            break;
-        }
-    }
-    return rows;
-}"""
-
 class SearchError(RuntimeError):
     pass
 
 
+def authentication_prompt(path: str, body: str) -> tuple[bool, bool]:
+    login = re.search(r"login|passport", path, re.I) or re.search("请先登录|手机号登录|登录后查看", body)
+    verify = re.search("captcha|verify|psnl_identify", path, re.I) or re.search(
+        "安全验证|滑块验证|验证您的身份|请完成验证|人脸认证|账号可能存在风险", body)
+    return bool(login), bool(verify)
+
+
+def _goods_list(payload):
+    for _ in range(4):
+        if isinstance(payload, list):
+            return payload
+        if not isinstance(payload, dict):
+            break
+        for key in ("items", "goods_list", "goodsList", "list"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+        payload = payload.get("data") or payload.get("result")
+    return []
+
+
+def _goods_id(goods):
+    gid = goods.get("goods_id") or goods.get("goodsId") or goods.get("goodsID")
+    if not gid:
+        link = goods.get("linkURL") or goods.get("goods_url") or goods.get("goodsUrl")
+        if not isinstance(link, str):
+            return ""
+        try:
+            url = urlsplit(urljoin(HOME, link))
+            if url.scheme != "https" or url.hostname not in ("mobile.yangkeduo.com", "www.yangkeduo.com"):
+                return ""
+            if url.path not in ("/goods.html", "/goods"):
+                return ""
+            gid = parse_qs(url.query).get("goods_id", [""])[0]
+        except ValueError:
+            return ""
+    gid = str(gid)
+    return gid if gid.isascii() and gid.isdigit() and len(gid) <= 32 else ""
+
+
 def parse_goods(payload):
     """Known PDD list fields use integer fen. Do not guess units for other fields."""
-    if not isinstance(payload,dict):
-        return []
-    block = payload.get("data") or payload.get("result") or payload
-    if isinstance(block,dict):
-        block = block.get("items") or block.get("goods_list") or block.get("goodsList") or block.get("list")
-    if not isinstance(block,list):
-        return []
     rows = {}
-    for item in block:
-        if not isinstance(item,dict):
+    for item in _goods_list(payload):
+        if not isinstance(item, dict):
             continue
         goods = item.get("goods") or item
-        if not isinstance(goods,dict):
+        if not isinstance(goods, dict):
             continue
-        gid = str(goods.get("goods_id") or goods.get("goodsId") or "")
-        title = goods.get("goods_name") or goods.get("goodsName")
+        gid = _goods_id(goods)
+        title = goods.get("goods_name") or goods.get("goodsName") or goods.get("goodsTitle")
         fen = goods.get("min_group_price") or goods.get("minGroupPrice") or goods.get("group_price")
-        if gid.isdecimal() and isinstance(title,str) and title.strip() and str(fen).isdigit() and int(fen)>0:
-            rows[gid] = dict(title=title.strip(),price_cny=int(fen)/100,item_url="")
+        if not gid or not isinstance(title, str) or not title.strip():
+            continue
+        if not str(fen).isascii() or not str(fen).isdigit() or int(fen) <= 0:
+            continue
+        rows[gid] = dict(title=title.strip(), price_cny=int(fen) / 100, item_url="")
     return list(rows.values())
 
 
@@ -135,42 +104,55 @@ async def diagnostic(page,info,reason):
 
 async def collect(page,url,waiting,resume,cancel,closed):
     from .edge_playwright import CARDS, PlatformBusy, wait_for_human, EMPTY_RESULT, _platform
+    from .goofish_monitor import HumanVerificationRequired, verification_window_enabled
     keyword = parse_qs(urlsplit(url).query)["search_key"][0]
     info = dict(account=getattr(page,"_tracker_account",1),keyword=keyword,stage="首页",http=[])
     responses=[]
     tasks=set()
+    pending_search=set()
     submitted=False
     blocked=None
 
     async def read(response):
         try:
             payload=await response.json()
-            if isinstance(payload,dict):
-                message=str(payload.get("error_msg") or payload.get("errorMsg") or "")
+            if isinstance(payload, dict):
+                message = str(payload.get("error_msg") or payload.get("errorMsg") or "")
                 if BUSY.search(message):
                     responses.append("busy")
-                rows=parse_goods(payload)
-                if rows:
-                    responses.append(rows)
+                    return
+            rows = parse_goods(payload)
+            if rows:
+                responses.append(rows)
         except (ValueError,Error,TypeError):
             return
+
+    def search_request(request):
+        if not submitted or request.resource_type not in ("fetch", "xhr") or _platform(request.url) != "pdd":
+            return False
+        path = urlsplit(request.url).path.lower()
+        return "search" in path and not re.search("suggest|hot|history|recommend|hint|complete", path)
 
     def observe(response):
         nonlocal blocked
         resource=response.request.resource_type
-        path=urlsplit(response.url).path.lower()
         if _platform(response.url)!="pdd":
             return
-        api=submitted and resource in ("fetch","xhr") and "search" in path and not re.search("suggest|hot|history|recommend|hint|complete",path)
+        api=search_request(response.request)
         if not api and not (resource=="document" and response.request.frame==page.main_frame):
             return
         info["http"].append([resource,response.status])
         if response.status in (429,503,403):
             blocked=response
+        pending_search.discard(response.request)
         if api and response.ok:
             task=asyncio.create_task(read(response))
             tasks.add(task)
             task.add_done_callback(tasks.discard)
+
+    def track_search(request):
+        if search_request(request):
+            pending_search.add(request)
 
     async def check():
         if cancel.is_set() or closed.is_set():
@@ -189,10 +171,11 @@ async def collect(page,url,waiting,resume,cancel,closed):
         path=urlsplit(page.url).path
         if _platform(page.url)!="pdd":
             raise SearchError("跳转到非拼多多页面")
-        login=re.search(r"login|passport",path,re.I) or re.search("请先登录|手机号登录|登录后查看",body)
-        verify=re.search("captcha|verify|psnl_identify",path,re.I) or re.search("安全验证|滑块验证|验证您的身份|请完成验证|人脸认证|账号可能存在风险",body)
+        login, verify = authentication_prompt(path, body)
         if login or verify:
             reason=await diagnostic(page,info,"需要登录" if login else "需要验证")
+            if verification_window_enabled():
+                raise HumanVerificationRequired(reason, page.url)
             resume.clear()
             waiting(reason)
             await wait_for_human(resume,cancel,closed)
@@ -207,6 +190,8 @@ async def collect(page,url,waiting,resume,cancel,closed):
         return body
 
     page.on("response",observe)
+    page.on("request", track_search)
+    page.on("requestfailed", pending_search.discard)
     try:
         await page.goto(HOME,wait_until="domcontentloaded",timeout=20000)
         await asyncio.sleep(3)
@@ -259,21 +244,22 @@ async def collect(page,url,waiting,resume,cancel,closed):
             body=await check()
             if responses:
                 return next(r for r in responses if isinstance(r,list))
+            if i < 23 and (pending_search or tasks):
+                continue
             if EMPTY_RESULT.search(body) or re.search("没有搜索到相关商品|未找到相关商品",body):
                 return []
             if i>=2 and ("search_result" in urlsplit(page.url).path or re.search(r"综合.{0,30}销量",body,re.S)):
-                rows=await page.evaluate(FIBER_CARDS)
-                if rows:
-                    return rows
                 rows=await page.evaluate(CARDS)
                 if rows:
-                    return [{**r,"item_url":""} for r in rows]
+                    return rows
         raise SearchError("未识别商品列表或空结果提示")
     except (SearchError,Error) as exc:
         reason=str(exc) if isinstance(exc,SearchError) else ("页面操作超时" if isinstance(exc,BrowserTimeout) else "浏览器操作异常")
         raise SearchError(await diagnostic(page,info,reason)) from exc
     finally:
         page.remove_listener("response",observe)
+        page.remove_listener("request", track_search)
+        page.remove_listener("requestfailed", pending_search.discard)
         for task in list(tasks):
             task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)

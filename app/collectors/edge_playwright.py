@@ -38,10 +38,10 @@ CARDS = r"""() => {
     const xy = location.hostname.endsWith('goofish.com');
     const rows = [], seen = new Set();
     const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
-    const clean = s => (s || '').normalize('NFKC').replace(/\s+/g,' ').trim();
+    const clean = s => (s || '').normalize('NFKC').replace(/[\ue000-\uf8ff]/g, '').replace(/\s+/g,' ').trim();
     const cutoff = [...document.querySelectorAll('div,span,h2,h3,p')].find(el =>
         !el.childElementCount && /^(猜你喜欢|为你推荐|相似宝贝|相关推荐)$/.test(clean(el.textContent)) && visible(el));
-    function read(card, url, key) {
+    function read(card, url, key, goods = null) {
         if (!visible(card) || seen.has(key) || (cutoff && cutoff.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
         const price = card.querySelector('[class*="price-wrap"],[class*="current-price"],[data-price]') ||
             card.querySelector('[class*="price" i]:not([class*="desc" i]):not(del):not(s)');
@@ -52,7 +52,10 @@ CARDS = r"""() => {
         if (!amount || price?.closest('del,s')) return;
         const money = Number(amount[1].replace(/\s/g,''));
         const name = card.querySelector('[class*="main-title"],[class*="wrap-title"],[class*="title" i],[class*="goods-name"]');
-        const title = clean(name?.innerText || card.querySelector('img[alt]')?.alt ||
+        const fullName = goods?.goodsName || goods?.goods_name || goods?.goodsTitle;
+        const title = clean((typeof fullName === 'string' && fullName.trim()) ||
+            (!xy && (name?.title || name?.getAttribute('aria-label') || card.querySelector('img[alt]')?.alt)) ||
+            name?.innerText || card.querySelector('img[alt]')?.alt ||
             text.split('¥')[0].split('\n').find(t=>t.length>=4 && /[a-z\u3400-\u9fff]/i.test(t)));
         if (!(money>0) || title.length<3 || !/[a-z\u3400-\u9fff]/i.test(title) || /^(消息|到第|下一页|上一页|猜你喜欢|登录|搜索|综合排序)/.test(title)) return;
         const condition_tag = clean(card.querySelector('[class*="wrap-cpv"],[class*="condition"]')?.innerText);
@@ -66,14 +69,31 @@ CARDS = r"""() => {
                 read(card, 'https://www.goofish.com/item?id='+id, id);
         }
     } else {
+        // PDD may return an opaque response. Read only the product bound to
+        // the rendered card, never the page's global state or recommendation list.
+        function cardGoods(img) {
+            let el = img;
+            for (let i = 0; el && i < 7; i++, el = el.parentElement) {
+                const key = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
+                if (!key) continue;
+                for (let node = el[key], depth = 0; node && depth < 12; node = node.return, depth++) {
+                    const goods = node.memoizedProps?.goods || node.memoizedProps?.goodsData;
+                    if (goods && typeof goods === 'object') return goods;
+                }
+                break;
+            }
+            return null;
+        }
         for (const img of document.images) {
             if (!visible(img) || img.width<65 || img.height<65) continue;
+            const goods = cardGoods(img);
+            const id = String(goods?.goodsID || goods?.goodsId || goods?.goods_id || '');
             let card = img.parentElement;
             for (let n=0; card && n<7 && card!==document.body; n++,card=card.parentElement) {
                 if ([...card.querySelectorAll('img')].filter(i=>i.width>=65 && i.height>=65).length>1) break;
                 const link = card.closest('a[href*="goods_id="]') || card.querySelector('a[href*="goods_id="]');
                 const before = rows.length;
-                read(card,link?.href || '',link?.href || img);
+                read(card, '', id || link?.href || img, goods);
                 if (rows.length>before) break;
             }
         }
@@ -101,9 +121,10 @@ async def open_login_session(
     platform: str = "xianyu",
     account: int = 1,
 ) -> None:
-    if goofish.is_headless():
+    if goofish.is_headless() and not goofish.verification_window_enabled():
         raise RuntimeError("无头模式下无法打开扫码登录窗口，请在设置页使用「导入登录态 JSON」")
-    async with browser(platform, account) as page:
+    session = browser(platform, account, headless=False) if goofish.is_headless() else browser(platform, account)
+    async with session as page:
         context = page.context
         closed = asyncio.Event()
         context.on("close", lambda *_: closed.set())
@@ -148,6 +169,70 @@ def _platform(url: str) -> str | None:
         if any(host == d or host.endswith("." + d) for d in domains):
             return platform
     return None
+
+
+async def _observe_verification_completion(page: Page, platform: str, account: int,
+                                           complete: asyncio.Event) -> None:
+    """A visible challenge must clear before an automatic handoff is possible."""
+    saw_prompt = False
+    while True:
+        try:
+            body = await page.locator("body").inner_text(timeout=1500)
+            if platform == "pdd":
+                blocked = any(pdd_monitor.authentication_prompt(urlsplit(page.url).path, body))
+            else:
+                blocked = (goofish.is_login_url(page.url)
+                           or (len(body.strip()) < 600 and bool(goofish.BODY_CHALLENGE.search(body)))
+                           or await goofish._has_visible_challenge(page))
+            saw_prompt = saw_prompt or blocked
+            if saw_prompt and not blocked and _platform(page.url) == platform and body.strip():
+                if await goofish.capture_and_save_context_state(page.context, ROOT, platform, account):
+                    complete.set()
+                    return
+        except Error:
+            # Navigation or a closed window also wakes the window owner.
+            pass
+        await asyncio.sleep(1)
+
+
+async def open_verification_window(
+    platform: str, account: int, page_url: str, search_url: str,
+    ready: Callable[[], None], confirmed: asyncio.Event, cancel: asyncio.Event,
+    proxy_server: str | None = None,
+) -> bool:
+    """Use the same profile exclusively for a user-driven login or verification."""
+    url = urlsplit(page_url)
+    same_platform = _platform(page_url) == platform
+    xianyu_login = platform == "xianyu" and url.hostname in {"login.taobao.com", "passport.taobao.com"}
+    destination = page_url if url.scheme == "https" and (same_platform or xianyu_login) else search_url
+    async with browser(platform, account, proxy_server=proxy_server, headless=False) as page:
+        closed = asyncio.Event()
+        page.on("close", lambda *_: closed.set())
+        page.context.on("close", lambda *_: closed.set())
+        try:
+            await page.goto(destination, wait_until="domcontentloaded", timeout=15000)
+        except PlaywrightTimeoutError:
+            pass
+        except Error:
+            if closed.is_set():
+                return False
+            raise
+        if closed.is_set():
+            return False
+        try:
+            await page.bring_to_front()
+        except Error:
+            if closed.is_set():
+                return False
+        ready()
+        complete = asyncio.Event()
+        observer = asyncio.create_task(_observe_verification_completion(page, platform, account, complete))
+        try:
+            await wait_for_human(confirmed, cancel, closed, complete)
+            return (complete.is_set() or confirmed.is_set()) and not closed.is_set()
+        finally:
+            observer.cancel()
+            await asyncio.gather(observer, return_exceptions=True)
 
 
 async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
@@ -240,7 +325,8 @@ async def collect(page: Page, url: str, on_waiting_human: Callable[[str], None],
 
 @asynccontextmanager
 async def browser(
-    platform: str = "xianyu", account: int = 1, proxy_server: str | None = None
+    platform: str = "xianyu", account: int = 1, proxy_server: str | None = None,
+    *, headless: bool | None = None,
 ) -> AsyncIterator[Page]:
     if platform not in ("xianyu", "pdd") or not goofish.is_valid_account(account):
         raise ValueError("平台或账号无效")
@@ -249,7 +335,7 @@ async def browser(
     context_overrides = goofish.build_context_overrides(snapshot) if platform == "xianyu" else {}
     channel = goofish.resolve_browser_channel()
     launch_kwargs: dict = {
-        "headless": goofish.is_headless(),
+        "headless": goofish.is_headless() if headless is None else headless,
         "args": goofish.build_chromium_launch_args(),
         **context_overrides,
     }
